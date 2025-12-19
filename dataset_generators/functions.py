@@ -294,16 +294,16 @@ def preparePyGDataset(config, FDIADataset):
     """
     
     # Definition of the lists containing all indices
-    all_indices = list(range(34561))
+    all_indices = list(range(1, 100001))
 
     # Get training indices
-    train_indices = all_indices[1:23041]
+    train_indices = all_indices[1:70001]
 
     # Get validation indices
-    val_indices = all_indices[23041:28801]
+    val_indices = all_indices[70001:85001]
     
     # Get test indices
-    test_indices = all_indices[28801:34561]
+    test_indices = all_indices[85001:100001]
 
     # Mix attacks and normal indices within the subsets
     random.shuffle(train_indices)

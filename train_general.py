@@ -43,7 +43,6 @@ Output: 2848 boolean values where False means no attack on the bus and Trues mea
 # -- Define the params and hyperparams for training --
 config = {
               "dataset_root": "./final_datasetIEEE14",
-              "num_train_samples": 23040,
               "accumulated_batch_size": 256, # this is when the backpropagation takes place
               "in_channels": 2,
               

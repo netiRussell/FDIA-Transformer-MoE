@@ -1,4 +1,7 @@
 import numpy as np
+import pandas as pd
+import seaborn as sns
+import matplotlib.pyplot as plt
 
 def outlier_threshold(losses,
                       method="auto",         # 'auto' | 'iqr' | 'mad' | 'percentile'
@@ -76,7 +79,38 @@ def outlier_threshold(losses,
 
 # ---- Example ----
 if __name__ == "__main__":
-    losses = np.load("./loss.npy")
+    # Load in the numpy Ao losses holder
+    losses = np.load("./loss_deque.npy")
     
+    # Turn it into pandas data frame
+    df_losses = pd.DataFrame(losses)
+    
+    # Any NaNs?
+    print(f"Presence of NaNs: {np.isnan(losses).any()}")
+    
+    # Visualize
+    sns.displot(df_losses)
+    plt.show()
+    
+    sns.boxplot(df_losses)
+    plt.show()
+    
+    # Get info
+    print(df_losses.describe())
+    
+    # Apply different threshold detector methods
     thr, keep, out, cleaned, info = outlier_threshold(losses, method="iqr")
-    print(f"Chosen: {info['chosen_method']}, threshold={info['threshold']:.4f}, outliers={out.sum()} ({info['outlier_fraction']*100:.2f}%)")
+    print(f"\nChosen: {info['chosen_method']}, threshold={info['threshold']:.4f}, outliers={out.sum()} ({info['outlier_fraction']*100:.2f}%)")
+    
+    thr, keep, out, cleaned, info = outlier_threshold(losses, method="mad")
+    print(f"\nChosen: {info['chosen_method']}, threshold={info['threshold']:.4f}, outliers={out.sum()} ({info['outlier_fraction']*100:.2f}%)")
+
+    thr, keep, out, cleaned, info = outlier_threshold(losses, method="percentile")
+    print(f"\nChosen: {info['chosen_method']}, threshold={info['threshold']:.4f}, outliers={out.sum()} ({info['outlier_fraction']*100:.2f}%)")
+    
+    # Threshold finder
+    desired_num_samples = 40000.0
+    threshold = np.quantile(losses, desired_num_samples/len(losses))   # 40% of samples ≤ threshold
+    print(f"\nThreshold: {threshold:.3}, desired number of samples: {(int)(desired_num_samples)}, percentile: {desired_num_samples/len(losses):.3}")
+    print(f"actual number of samples below the threshold: {np.sum(losses <= threshold)}")
+    print(f"# of samples outside of the threshold: {(int)(len(losses) - desired_num_samples)}")

@@ -38,7 +38,6 @@ import sys
 # -- Define the params and hyperparams for training --
 config = {
               "dataset_root": "./final_dataset",
-              "num_train_samples": 23040,
               "accumulated_batch_size": 256,
               "in_channels": 2,
               

@@ -65,8 +65,9 @@ def tsne(files, num_nodes, title):
         init='pca',
     )
 
-    # (n_samples, num_nodes*4) – flatten each grid
-    X = np.zeros((len(files), num_nodes * 4), dtype=float)
+    # (n_samples, num_nodes*num_features) – flatten each grid
+    x_dims = np.load(files[0]).shape[1]
+    X = np.zeros((len(files), num_nodes * x_dims), dtype=float)
 
     for idx, fp in enumerate(files):
         """

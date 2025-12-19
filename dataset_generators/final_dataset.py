@@ -1,33 +1,26 @@
 import numpy as np
 import torch
-import torch.optim as optim
 import pandapower as pp
 import pandapower.networks as pn
 import pandapower.topology as pptop
 from pandapower.estimation import estimate
 from pandapower.create import create_measurement
-import networkx as nx
-import copy
-from scipy.optimize import minimize
-from types import SimpleNamespace
-from concurrent.futures import ProcessPoolExecutor, as_completed
 import random
 import os
 import glob
 from collections import deque
+from sklearn.manifold import TSNE
+import matplotlib.pyplot as plt
+from threadpoolctl import threadpool_limits
 
 # Implemented functions
 from functions import saveNetwork, load_honest, load_tobeAttacked, selectDevice
 
 # TODO: to be deleteds
 import sys
-
 """
-Logic for non-sequential attacks:
-    Every FDIA should not attack the next consequtive timestep to keep the attack more realistic
-    and avoid potential overfitting to a seasonal dataset(By randomizing timestep, we avoid
-                                                          seasonality)
-    Save to the "final_dataset" folder is sequential.
+    Z is the bus measurement matrix
+    X is the bus state (modified and then passed to PSSE for Ao, or just modified for other FDIAs)
 """
 
 # # # # # # # # # # # # # #  #
@@ -39,10 +32,11 @@ torch.set_printoptions(sci_mode=False)
 
 dataset_config = {
     "normal_scaling": False,
-    "max_timesteps": 44634+1,
+    "max_timesteps": 132476+1,
     "standardize_data": True,
+    "show_tsne": True,
     
-    "number_nodes": 118,
+    "num_nodes": 118,
     "net_template": pn.case118(), # ! change seperately in the worker_Ao function
     'init_dataset_path': "../init_datasetIEEE118",
     'final_dataset_path': "../final_datasetIEEE118"
@@ -102,13 +96,68 @@ TAU_LOSS = 0.1        # attack quality (loss) threshold
 R_MIN = 3             # minimum attack radius for 2:IEEE14, 3:IEEE118, 6:IEEE300
 R_MAX = 4             # maximum attack radius for 3:IEEE14, 4:IEEE118, 8:IEEE300
 SENSOR_SIGMA = 0.01   # match the sigma used in the init_dataset
-TAU_OUTLINER = 3.7      # minimal loss to be considered a well generated sample (1, for IEEE14, 3.7 for IEEE118, 8 for IEEE300)
+TAU_OUTLINER = 3.43   # minimal loss to be considered a well generated sample (1, for IEEE14, 3.43 for IEEE118, 8 for IEEE300)
+MAX_REL_CHANGE = 0.10 # 10% max relative change on |ΔP|,|ΔQ| for all FDIAs
 device = selectDevice()
 
 
 # # # # # # # # # # # #
 # ---- Functions ---- #
 # # # # # # # # # # # #
+# T-SNE visualization
+def tsne(files, num_nodes, title):
+    print(f"Running t-SNE on {len(files)} samples...")
+
+    tsneX = TSNE(
+        n_components=2,
+        perplexity=50,
+        learning_rate=200,
+        early_exaggeration=5,
+        max_iter=1000,
+        init='pca',
+    )
+
+    # (n_samples, num_nodes*num_features) – flatten each grid
+    x_dims = np.load(files[0]).shape[1]
+    X = np.zeros((len(files), num_nodes * x_dims), dtype=float)
+
+    for idx, fp in enumerate(files):
+        """
+        if idx % 10000 == 0:
+            print(f"[t-SNE] loading samples... {idx}: {fp}")
+        """
+        arr = np.load(fp)          # shape (num_nodes, 4)
+        X[idx] = arr.reshape(-1)   # flatten to (num_nodes*4,)
+
+    print("Preparing T-SNE embedding...")
+    with threadpool_limits(limits=4):
+        X_embedded = tsneX.fit_transform(X)
+    print(f"TSNE shape: {X_embedded.shape}")
+
+    # Plot
+    plt.figure(figsize=(8, 8))
+    plt.scatter(
+        X_embedded[:, 0],
+        X_embedded[:, 1],
+        s=5,
+        alpha=0.7,
+    )
+    plt.title(title)
+    plt.xlabel("t-SNE dim 1")
+    plt.ylabel("t-SNE dim 2")
+    plt.grid(False)
+    plt.show()
+
+# Ensure that |attacked - original| <= max_rel * max(|original|, floor) to avoid severe outliers
+def clip_relative(original, attacked, max_rel=MAX_REL_CHANGE, floor=1.0):
+    delta = attacked - original
+    scale = np.maximum(np.abs(original), floor)
+    rel = np.abs(delta) / scale
+    mask = rel > max_rel
+    if np.any(mask):
+        attacked[mask] = original[mask] + np.sign(delta[mask]) * max_rel * scale[mask]
+    return attacked
+
 
 # Utility: map complex state to net measurements
 def measurement_model(x_complex, Ybus, baseMVA):
@@ -133,7 +182,7 @@ def measurement_model(x_complex, Ybus, baseMVA):
 def bfs_attack_surface(net, entry_bus, radius):
     
     _, _, T_x = load_tobeAttacked(dataset_config["G"], irrelevant_buses, 1, entry_bus, radius,
-                                  dataset_config["number_nodes"], dataset_config["init_dataset_path"])
+                                  dataset_config["num_nodes"], dataset_config["init_dataset_path"])
     
     if( T_x is None ):
         return None, None
@@ -230,7 +279,7 @@ class Attacker_Ao:
         
         # Stealth hyperparams
         EPS_KEEP   = 1e-4        # RMSE threshold on non-attacked
-        BUDGET_REL = 0.03        # 3% cap on |Δ(P,Q)|_∞ at attacked
+        BUDGET_REL = MAX_REL_CHANGE  # [NOTE] - different from tha paper where 3% cap on |Δ(P,Q)|_∞ at attacked is used
         CHI2_CUT   = 11.83       # ~99.7% for df=2 (Mahalanobis gate)
 
         # Minimize loss from L = LAMBDA_Z * Lz - LAMBDA_Z * Lx
@@ -311,7 +360,12 @@ class Attacker_Ao:
         return za_opt.detach().cpu().numpy(), loss
 
 # Generate function per timestep
-def step_Ao( attacker, z0, x_hat, net, t):    
+def step_Ao( attacker, z0, x_hat, net, t):   
+    # Number of buses
+    n = x_hat.shape[0]
+    z0_mat = z0.reshape(n, 4)      # original honest measurements
+    z0_pq  = z0_mat[:, :2].copy()  # original P,Q only
+    
     # Initialize V and th
     V = abs(x_hat[:, 2])
     th = x_hat[:, 3] * np.pi/180
@@ -345,6 +399,9 @@ def step_Ao( attacker, z0, x_hat, net, t):
 
     # Reshape z_out to (n,4)
     z_mat = z.reshape((len(x_hat_phasor), 4))
+    
+    # Clip P,Q relative change to MAX_REL_CHANGE
+    z_mat[:, :2] = clip_relative(z0_pq, z_mat[:, :2], max_rel=MAX_REL_CHANGE)
 
     # call your existing helper
     x_est = run_psse(net, z_mat, SENSOR_SIGMA, nodelist)
@@ -354,12 +411,12 @@ def step_Ao( attacker, z0, x_hat, net, t):
         return None, None, None
     
     # Exclude Voltage magnitude and angle from the measruments
-    z = z[:, :2]
+    z_out = z_mat[:, :2]
     
     # Exclude Voltage magnitude and angle from the estimated state
     x_est = x_est[:, :2]
         
-    return z, x_est, y
+    return z_out, x_est, y
 
 
 def worker_Ao(t_save, t_load, mu, cov_inv):
@@ -425,31 +482,6 @@ def generate_Ao(start_id, finish_id, mu, cov_inv, max_workers=2):
             status = worker_Ao(t_save, t_load, mu, cov_inv)
         
         print(f"Current cycle: #{t_save}, Timesteps left: {len(timesteps_left)}")
-    
-        
-    """ # TODO: fix incompatibility with the outliner gate
-    # Prepare timesteps for the parallel execution
-    # ( in order to avoid undefined behavior )
-    jobs = []
-    for t_save in range(start_id, finish_id):
-        t_load = returnTimeStep()
-        #print(len(timesteps_left), t_load)
-        jobs.append((t_save, t_load))
-    
-    with ProcessPoolExecutor(max_workers=max_workers) as exe:
-        futures = {
-            exe.submit(worker_Ao, t_save, t_load, mu, cov_inv): t_save
-            for (t_save, t_load) in jobs
-        }
-        for fut in as_completed(futures):
-            print("Ao attack chosen")
-            t_save = futures[fut]
-            try:
-                fut.result()
-                print(f"Current cycle: #{t_save}")
-            except Exception as e:
-                print(f"[✗] Error on sample {t_save}: {e}")
-    """
 
 def generate_Ad(t_save, mu, cov_sam):
     # Load a node features and a mask with the buses to be attacked marked as True
@@ -458,33 +490,31 @@ def generate_Ad(t_save, mu, cov_sam):
     while Z is None:
         # Get random timestep, entry bus, and radius of the attack
         t_load = returnTimeStep()
-        p = np.random.randint(0, dataset_config["number_nodes"])
+        p = np.random.randint(0, dataset_config["num_nodes"])
         r = np.random.randint(R_MIN, R_MAX+1)
         
         # Try to get the attacked subset
         Z, mask, _ = load_tobeAttacked(dataset_config["G"], irrelevant_buses, t_load, p, r, 
-                                dataset_config["number_nodes"], dataset_config["init_dataset_path"])
+                                dataset_config["num_nodes"], dataset_config["init_dataset_path"])
 
     
     # - Ad data subset -
     print("Ad attack chosen")
+    
+    # Keep a copy of the original values for clipping later below
+    Z_orig = Z.copy()
 
     idx = np.where(mask)[0]
 
     for b in idx:
-        '''
-        mu_bP, mu_bQ = mu[b, 0], mu[b, 1]
-        var_bP, var_bQ = cov_sam[b, 0, 0], cov_sam[b, 1, 1]
-        std_bP = np.sqrt(max(var_bP, 1e-12))
-        std_bQ = np.sqrt(max(var_bQ, 1e-12))
-        Z[b, 0] = np.random.normal(mu_bP, std_bP)
-        Z[b, 1] = np.random.normal(mu_bQ, std_bQ)
-        '''
         # Sample jointly with a 2-D Gaussian per attacked bus
         x = np.random.multivariate_normal(mean=mu[b], cov=cov_sam[b], check_valid='raise')
         
         # Save
         Z[b, :2] = x
+    
+    # Clip P,Q to avoid extreme outliers
+    Z[:, :2] = clip_relative(Z_orig[:, :2], Z[:, :2], max_rel=MAX_REL_CHANGE)
 
     # Exclude Voltage magnitude and angle
     Z = Z[:, :2]
@@ -503,17 +533,24 @@ def generate_As(t_save):
     while Z is None:
         # Get random timestep, entry bus, and radius of the attack
         t_load = returnTimeStep()
-        p = np.random.randint(0, dataset_config["number_nodes"])
+        p = np.random.randint(0, dataset_config["num_nodes"])
         r = np.random.randint(R_MIN, R_MAX+1)
         Z, mask, _ = load_tobeAttacked(dataset_config["G"], irrelevant_buses, t_load, p, r, 
-                                dataset_config["number_nodes"], dataset_config["init_dataset_path"])
-    print(Z.shape, mask.shape)
+                                dataset_config["num_nodes"], dataset_config["init_dataset_path"])
+        
     # - As data subset -
     print("As attack chosen")
       
+    # Keep a copy of the original values for clipping later below
+    Z_orig = Z.copy()
+
     # Apply the scale-based attack on the marked buses
-    Z[mask, 0] = Z[mask, 0] * np.random.uniform(0.8, 1.2, size=mask.sum())
-    Z[mask, 1] = Z[mask, 1] * np.random.uniform(0.8, 1.2, size=mask.sum())
+    scales = np.random.uniform(0.9, 1.1, size=mask.sum())
+    Z[mask, 0] = Z[mask, 0] * scales
+    Z[mask, 1] = Z[mask, 1] * scales
+
+    # Clip P,Q to avoid extreme outliers
+    Z[:, :2] = clip_relative(Z_orig[:, :2], Z[:, :2], max_rel=MAX_REL_CHANGE)
     
     # Exclude Voltage magnitude and angle
     Z = Z[:, :2]
@@ -530,7 +567,7 @@ def generate_Ar(tau, t_save):
     while Z is None:
         # Get random timestep, entry bus, and radius of the attack
         t_load = returnTimeStep()
-        p = np.random.randint(0, dataset_config["number_nodes"])
+        p = np.random.randint(0, dataset_config["num_nodes"])
         r = np.random.randint(R_MIN, R_MAX+1)
     
         # Invalid t_load (doesn't have anything this far in the past)
@@ -540,20 +577,26 @@ def generate_Ar(tau, t_save):
         
         # Load a node features and a mask with the buses to be attacked marked as True
         Z, mask, _ = load_tobeAttacked(dataset_config["G"], irrelevant_buses, t_load, p, r, 
-                                    dataset_config["number_nodes"], dataset_config["init_dataset_path"])
+                                    dataset_config["num_nodes"], dataset_config["init_dataset_path"])
         
 
         # Load data TAU steps before
         Z_tau, _, _ = load_tobeAttacked(dataset_config["G"], irrelevant_buses, t_load-tau, p, r, 
-                                    dataset_config["number_nodes"], dataset_config["init_dataset_path"])
+                                    dataset_config["num_nodes"], dataset_config["init_dataset_path"])
     
   
     # - Ar data subset -
     print("Ar attack chosen")
+    
+    # Keep a copy of the original values for clipping later below
+    Z_orig = Z.copy()
       
     # Apply the data replay based attack on the marked buses
     Z[mask, 0] = Z_tau[mask, 0]
     Z[mask, 1] = Z_tau[mask, 1]
+    
+    # Clip P,Q to avoid extreme outliers
+    Z[:, :2] = clip_relative(Z_orig[:, :2], Z[:, :2], max_rel=MAX_REL_CHANGE)
     
     # Exclude Voltage magnitude and angle
     Z = Z[:, :2]
@@ -570,7 +613,7 @@ def generate_honest(t):
     t_load = returnTimeStep()
     
     # Load a node features and a mask filled with False values
-    Z, mask = load_honest(t_load, dataset_config["number_nodes"], dataset_config["init_dataset_path"])
+    Z, mask = load_honest(t_load, dataset_config["num_nodes"], dataset_config["init_dataset_path"])
     
     # Exclude Voltage magnitude and angle
     Z = Z[:, :2]
@@ -587,6 +630,29 @@ def generate_honest(t):
 # # # # # # # # # # # #
 # ---- Main code ---- #
 # # # # # # # # # # # #
+"""
+The data(100'000 samples) is splt into:
+    Training: 70% = 70'000 (0->70'000)
+        - 28000 healthy (40%)
+        - 10500 Ao
+        - 10500 Ar
+        - 10500 As
+        - 10500 Ad
+        
+    Validation: 15% = 15'000 (70'001->85'000)
+        - 7000 healthy (~47%)
+        - 2000 Ao
+        - 2000 Ar
+        - 2000 As
+        - 2000 Ad
+    
+    Test: 15% = 15'000 (85'001->100'000)
+        - 7000 healthy (~47%)
+        - 2000 Ao
+        - 2000 Ar
+        - 2000 As
+        - 2000 Ad
+"""
 
 if __name__ == '__main__':
     import multiprocessing as mp
@@ -595,15 +661,15 @@ if __name__ == '__main__':
     
     # ! ---- Training set ---- !
     # -- Generate honest samples (not-attacked) --
-    for t in range(11521, 23041):
+    for t in range(1, 28001):
       print(f"\nNot-attacked, Current cycle: #{t}")
       generate_honest(t)  
       
     # -- Get per-bus mean and covariance for (P,Q) --
-    # Collect healthy files (your ids 11521..23040)
+    # Collect healthy files
     Z_files = []
-    for i in range(11521, 23041):
-        fn = f"{dataset_config['init_dataset_path']}/Z_{i}.npy"
+    for i in range(1, 28001):
+        fn = f"{dataset_config['final_dataset_path']}/X_{i}.npy"
         if not os.path.exists(fn):
             raise RuntimeError(f"{fn} missing")
         Z_files.append(fn)
@@ -640,64 +706,82 @@ if __name__ == '__main__':
     print("\nPer-bus covarience and mean have been computed. Starting the Ao generation...")
     
     # -- Generate Ao (Train) --    
-    generate_Ao(1, 5761, mu, cov_inv) 
+    generate_Ao(28001, 38501, mu, cov_inv) 
     
     # -- Generate Ao (Validation) --
-    generate_Ao(23041, 24481, mu, cov_inv)  
+    generate_Ao(77001, 79001, mu, cov_inv)  
     
     # -- Generate Ao (Test)--
-    generate_Ao(28801, 29521, mu, cov_inv)
+    generate_Ao(92001, 94001, mu, cov_inv)
 
     # -- Generate Ad --
-    for t in range(5761, 11521):
+    for t in range(38501, 49001):
       print(f"\n: Current cycle: #{t}")
       generate_Ad(t, mu, cov_sam)
-    
-    # ! ---- Validation set ---- !
-    
-    # -- Generate Ad --
-    for t in range(24481, 25921):
-      print(f"\n: Current cycle: #{t}")
-      generate_Ad(t, mu, cov_sam)
-    
-    # -- Generate honest samples (not-attacked) --
-    for t in range(25921, 28801):
-      print(f"\nNot-attacked, Current cycle: #{t}")
-      generate_honest(t)
-    
-    # ! ---- Test set ---- !
-    
-    # -- Generate Ad --
-    for t in range(29521, 30241):
-      print(f"\n: Current cycle: #{t}")
-      generate_Ad(t, mu, cov_sam)
-
+     
     # -- Generate As -- 
-    for t in range(30241, 30961):
+    for t in range(49001, 59501):
       print(f"\nCurrent cycle: #{t}")
       generate_As(t)
     
     # -- Generate Ar --
     tau = 4
-    
-    # Generate the samples
-    for t in range(30961, 31681):
+    for t in range(59501, 70001):
       print(f"\nCurrent cycle: #{t}")
       generate_Ar(tau, t)
     
+    # ! ---- Validation set ---- !
+    
     # -- Generate honest samples (not-attacked) --
-    for t in range(31681, 34561):
+    for t in range(70001, 77001):
       print(f"\nNot-attacked, Current cycle: #{t}")
       generate_honest(t)
+
+    # -- Generate Ad --
+    for t in range(79001, 81001):
+      print(f"\n: Current cycle: #{t}")
+      generate_Ad(t, mu, cov_sam)    
+    
+    # -- Generate As -- 
+    for t in range(81001, 83001):
+      print(f"\nCurrent cycle: #{t}")
+      generate_As(t)
+    
+    # -- Generate Ar --
+    for t in range(83001, 85001):
+      print(f"\nCurrent cycle: #{t}")
+      generate_Ar(tau, t)
+    
+    # ! ---- Test set ---- !
+    # -- Generate honest samples (not-attacked) --
+    for t in range(85001, 92001):
+      print(f"\nNot-attacked, Current cycle: #{t}")
+      generate_honest(t)
+    
+    # -- Generate Ad --
+    for t in range(94001, 96001):
+      print(f"\n: Current cycle: #{t}")
+      generate_Ad(t, mu, cov_sam)
+
+    # -- Generate As -- 
+    for t in range(96001, 98001):
+      print(f"\nCurrent cycle: #{t}")
+      generate_As(t)
+    
+    # -- Generate Ar --
+    for t in range(98001, 100001):
+      print(f"\nCurrent cycle: #{t}")
+      generate_Ar(tau, t)
+    
       
+    root = f"{dataset_config['final_dataset_path']}"
     if( dataset_config["standardize_data"] ):
         # ! ---- Standardization ---- !
         # Load in the training dataset
-        root = f"{dataset_config['final_dataset_path']}"
         Z_list = []
         
         # Healthy samples only
-        for i in range(11521, 23041):
+        for i in range(1, 28001):
             file_path = os.path.join(root, f"X_{i}.npy")
             if os.path.exists(file_path):  # check if file exists
                 Z_list.append(file_path)
@@ -728,3 +812,9 @@ if __name__ == '__main__':
             arr = (arr - mean) / std
             base = os.path.basename(fn)
             np.save(os.path.join(root, base), arr)
+    
+    # T-SNE
+    all_ids = list([i for i in range(1, 100001)])
+    all_files = [os.path.join(root, f"X_{idx}.npy") for idx in all_ids]
+    if( dataset_config['show_tsne'] ):
+        tsne(all_files, dataset_config["num_nodes"], "t-SNE Projection (post)")
