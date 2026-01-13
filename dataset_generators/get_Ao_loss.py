@@ -34,13 +34,13 @@ torch.set_printoptions(sci_mode=False)
 
 dataset_config = {
     "normal_scaling": False,
-    "max_timesteps": 132476+1,
+    "max_timesteps": 132471+1,
     "standardize_data": True,
     
-    "number_nodes": 118,
-    "net_template": pn.case118(), # ! change seperately in the worker_Ao function
-    'init_dataset_path': "../init_datasetIEEE118",
-    'final_dataset_path': "../final_datasetIEEE118"
+    "number_nodes": 300,
+    "net_template": pn.case300(), # ! change seperately in the worker_Ao function
+    'init_dataset_path': "../init_datasetIEEE300",
+    'final_dataset_path': "../final_datasetIEEE300"
     }
 
 dataset_config["G"] = pptop.create_nxgraph(dataset_config["net_template"], respect_switches=False, include_impedances=False)
@@ -348,7 +348,7 @@ def step_Ao( attacker, z0, x_hat, net, t):
 
 def worker_Ao(t_save, t_load, mu, cov_inv):
     # Generate Ybus and base unit of measurements from the current network
-    net = pn.case118()
+    net = pn.case300()
     pp.runpp(net)                              # just to build net._ppc
     
     Y_ppc = net._ppc['internal']['Ybus'].toarray()
@@ -477,7 +477,7 @@ if __name__ == '__main__':
     print("\nPer-bus covarience and mean have been computed. Starting the Ao generation...")
     
     # -- Generate Ao (Train) --    
-    generate_Ao(40000, 132476, mu, cov_inv) 
+    generate_Ao(40000, dataset_config["max_timesteps"], mu, cov_inv) 
     
     # Convert to numpy array
     arr = np.array(list(loss_deque), dtype=float)

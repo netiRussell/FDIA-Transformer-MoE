@@ -30,17 +30,33 @@ import sys
 # Avoid scientific notation
 torch.set_printoptions(sci_mode=False)
 
+# Global Config
 dataset_config = {
+    "num_nodes": 14,
     "normal_scaling": False,
-    "max_timesteps": 132476+1,
     "standardize_data": True,
     "show_tsne": True,
-    
-    "num_nodes": 118,
-    "net_template": pn.case118(), # ! change seperately in the worker_Ao function
-    'init_dataset_path': "../init_datasetIEEE118",
-    'final_dataset_path': "../final_datasetIEEE118"
-    }
+}
+
+# Automatically adjust global config
+if dataset_config["num_nodes"] == 14:
+    dataset_config["max_timesteps"] = 132476+1
+    dataset_config["tau_outliner"] = 0.49
+    dataset_config["net_template"] = pn.case14()
+    dataset_config["init_dataset_path"] = "../init_datasetIEEE14"
+    dataset_config["final_dataset_path"] = "../final_datasetIEEE14"
+elif dataset_config["num_nodes"] == 118:
+    dataset_config["max_timesteps"] = 132476+1
+    dataset_config["tau_outliner"] = 3.43
+    dataset_config["net_template"] = pn.case118()
+    dataset_config["init_dataset_path"] = "../init_datasetIEEE118"
+    dataset_config["final_dataset_path"] = "../final_datasetIEEE118"
+elif dataset_config["num_nodes"] == 300:
+    dataset_config["max_timesteps"] = 132471+1 # 5 samples didn't converge in the init_dataset.py file
+    dataset_config["tau_outliner"] = ??
+    dataset_config["net_template"] = pn.case300()
+    dataset_config["init_dataset_path"] = "../init_datasetIEEE300"
+    dataset_config["final_dataset_path"] = "../final_datasetIEEE300"
 
 dataset_config["G"] = pptop.create_nxgraph(dataset_config["net_template"], respect_switches=False, include_impedances=False)
 
@@ -96,7 +112,7 @@ TAU_LOSS = 0.1        # attack quality (loss) threshold
 R_MIN = 3             # minimum attack radius for 2:IEEE14, 3:IEEE118, 6:IEEE300
 R_MAX = 4             # maximum attack radius for 3:IEEE14, 4:IEEE118, 8:IEEE300
 SENSOR_SIGMA = 0.01   # match the sigma used in the init_dataset
-TAU_OUTLINER = 3.43   # minimal loss to be considered a well generated sample (1, for IEEE14, 3.43 for IEEE118, 8 for IEEE300)
+TAU_OUTLINER = dataset_config["tau_outliner"]
 MAX_REL_CHANGE = 0.10 # 10% max relative change on |ΔP|,|ΔQ| for all FDIAs
 device = selectDevice()
 
@@ -421,7 +437,7 @@ def step_Ao( attacker, z0, x_hat, net, t):
 
 def worker_Ao(t_save, t_load, mu, cov_inv):
     # Generate Ybus and base unit of measurements from the current network
-    net = pn.case118()
+    net = pn.case14()
     pp.runpp(net)                              # just to build net._ppc
     
     Y_ppc = net._ppc['internal']['Ybus'].toarray()

@@ -2,12 +2,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch_geometric.nn import ChebConv
-import torch.nn.utils as utils
 from torch_geometric.utils import to_dense_batch
-from torch_geometric.utils import get_laplacian
 
-# TODO: to be deleted
-import sys
 
 class CGCN(nn.Module):
     """
