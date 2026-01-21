@@ -2,6 +2,7 @@
 The following code is the modified version of: https://huggingface.co/datasets/bird-of-paradise/transformer-from-scratch-tutorial/blob/main/Transformer_Implementation_Tutorial.ipynb
 Modifications:
     - Cos/Sine PE is substituted with Graph-aware positional encoding(LapPE)
+    - Embeddings are omitted
     - Full-Transformer structure is modified to convert the model into Encoder-only
     - Feed Forward Network is modified for MoE to be applied instead
 """
@@ -76,17 +77,15 @@ def compute_rw_diffusion_bias_from_nx(G: nx.Graph, num_nodes: int, steps: int = 
 # # # # # #
 # Classes #
 # # # # # #
-class EmbeddingWithProjection(nn.Module):
+class ProjectionWithLapPE(nn.Module):
     # [IMPORTANT] - assumed, seq_length == num_nodes
-    def __init__(self, vocab_size, d_embed, d_model,  
-                 max_position_embeddings=512, dropout=0.1,
-                 num_nodes=300, G=None, batch_size=1):
+    # [NOTE] - Embeddings are omitted since for FDIA detection, inputs are typically measurements.
+    #       These are continuous numbers (floats), not discrete IDs.
+    def __init__(self, in_channels, d_model, dropout=0.1, num_nodes=300, G=None, batch_size=1):
         super().__init__()
+        self.in_channels = in_channels
         self.d_model = d_model
-        self.d_embed = d_embed
-        self.vocab_size = vocab_size
-        self.embedding = nn.Embedding(self.vocab_size, self.d_embed)
-        self.projection = nn.Linear(self.d_embed, self.d_model)
+        self.projection = nn.Linear(self.in_channels, self.d_model)
         self.scaling = float(math.sqrt(self.d_model))
 
         self.layernorm = nn.LayerNorm(self.d_model)
@@ -100,20 +99,18 @@ class EmbeddingWithProjection(nn.Module):
         
         # Expand LapPE to fit the embeddings
         # Save LapPE but ensure it is deosn't get updated via backpropagation
-        self.register_buffer("lap_pe", lap_pe.unsqueeze(0).expand(batch_size, -1, -1))
+        self.register_buffer("lap_pe", lap_pe)
     
     def forward(self, x):
-        assert x.dtype == torch.long, f"Input tensor must have dtype torch.long, got {x.dtype}"
-        batch_size, seq_length = x.size() # [batch, seq_length]
+        B, N, F = x.shape
 
-        # token embedding
-        token_embedding = self.embedding(x)                                                            #[2, 16, 1024]     
-        # project the scaled token embedding to the d_model space
-        token_embedding =  self.projection(token_embedding) * self.scaling                             #[2, 16, 768]
-   
+        # Project the input to the d_model space
+        x = self.projection(x) * self.scaling               # (B, N, d_model)
+        lap_pe = self.lap_pe[:N].unsqueeze(0)                   # (1, N, d_model)
+        
         # In addition, we apply dropout to the sums of the embeddings 
         # in both the encoder and decoder stacks. For the base model, we use a rate of Pdrop = 0.1.
-        normalized_sum = self.layernorm(token_embedding + self.lap_pe)
+        normalized_sum = self.layernorm(x + lap_pe)
         final_output = self.dropout(normalized_sum)
         return final_output
 
@@ -272,16 +269,15 @@ class FFN(nn.Module):
         return f2
 
 
-class TransformerEncoder(nn.Module):
+class TransformerEncoderGMoE(nn.Module):
     """
-    Encoder layer of the Transformer
+    Encoder layer of the Transformer with MoE after FFN
     Sublayers: TransformerAttention
                Residual LayerNorm
                FNN
                Residual LayerNorm
     Args:
             d_model: 512 model hidden dimension
-            d_embed: 512 embedding dimension, same as d_model in transformer framework
             d_router: hidden dimension of the feed forward network
             num_head: 8 Number of attention heads.
             dropout:  0.1 dropout rate
@@ -291,30 +287,30 @@ class TransformerEncoder(nn.Module):
               
     """
 
-    def __init__(
-        self, d_model, d_router,
-        num_head, dropout=0.1,
-        list_of_experts=None, bias=True
-    ):
+    def __init__( self, d_model, d_router, num_head, dropout, 
+        list_of_experts, diffusion_bias ):
         super().__init__()
+        
+        # Properties
         self.d_model = d_model
         self.d_router = d_router
         self.list_of_experts = list_of_experts
 
         
-        # attention sublayer
+        # Attention sublayer
         self.att = TransformerAttention(
             d_model = d_model,
             num_head = num_head,
             dropout = dropout,
-            bias = bias
+            bias = True,
+            diffusion_bias = diffusion_bias
         )
         
         # FFN sublayer
         self.ffn = FFN(
             d_model = d_model,
             d_router = d_router,
-            num_experts = len(list_of_experts)
+            num_experts = len(list_of_experts.experts)
         )
 
         # Dropout layer
@@ -322,9 +318,10 @@ class TransformerEncoder(nn.Module):
 
         # layer-normalization layer
         self.LayerNorm_att = nn.LayerNorm(self.d_model)
+        self.LayerNorm_moe = nn.LayerNorm(self.d_model)
 
         
-    def forward(self, embed_input, padding_mask=None):
+    def forward(self, embed_input, edge_index, weights, padding_mask=None):
        
         batch_size, seq_len, _ = embed_input.size()
         
@@ -332,19 +329,30 @@ class TransformerEncoder(nn.Module):
         att_sublayer = self.att(sequence = embed_input, key_value_states = None, 
                                 att_mask = padding_mask)  # [batch_size, sequence_length, d_model]
         
-        # apply dropout before layer normalization for each sublayer
+        # Apply dropout before layer normalization for each sublayer
         att_sublayer = self.dropout(att_sublayer)
-        # Residual layer normalization
+        # Layer normalization with Residual connection from the original input
         att_normalized = self.LayerNorm_att(embed_input + att_sublayer)           # [batch_size, sequence_length, d_model]
         
         ## FFN as a router
         ffn_sublayer = self.ffn(att_normalized)                                   # [batch_size, sequence_length, d_model]
    
-        ### MoE
-        expert_id = torch.argmax(ffn_sublayer)
-        moe_out = self.list_of_experts[expert_id]
+        ## MoE (hard)
+        # Get the Expert ID
+        router_logits = ffn_sublayer.mean(dim=(0, 1))                             # (num_experts,)
+        expert_id = int(router_logits.argmax(dim=-1).item())
+        
+        # Flatten (B,N,d_model) -> (B*N,d_model) because PyG convs do not accept batches
+        x_flat = att_normalized.reshape(batch_size * seq_len, self.d_model)
+        
+        # Apply the expert
+        moe_flat = self.list_of_experts(x_flat, edge_index, weights, expert_idx=expert_id)
+        
+        # Unflatten back to (B,N,d_model)
+        moe_out = moe_flat.view(batch_size, seq_len, self.d_model)
+        
+        ## Apply dropout + Residual connection from the Attention block
+        moe_out = self.dropout(moe_out)
+        final_out = att_normalized + moe_out
 
-        return moe_out
-    
-        # TODO: now utilize encoder-only MoE transformer to provide experts to and use its output to 
-        # pass into linear and some activation func to get node and graph level logits like in ACEOT
+        return final_out

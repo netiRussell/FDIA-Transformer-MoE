@@ -1,0 +1,214 @@
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+import math
+from torch_geometric.nn import ARMAConv, ChebConv
+from torch_geometric.utils import to_dense_batch
+from .encoder_only_transformer import TransformerEncoderGMoE, compute_rw_diffusion_bias_from_nx, ProjectionWithLapPE
+    
+
+class CGCN(nn.Module):
+    """
+      Chebushev GCN model from "Cyberattack_Detection_in_Large-Scale_Smart_Grids_using_Chebyshev_Graph_Convolutional_Networks"
+    """
+    def __init__(self, num_CGCN_layers, d_model, hidden_channels, 
+                 Ks, dropout=0.1, num_nodes=300 ):
+        super(CGCN, self).__init__()
+        
+        # Local parameter
+        self.num_nodes = num_nodes
+     
+        
+        # Chebuchev Conv layers (Dynamic definition)
+        self.chebConvs = nn.ModuleList()
+        for index in range(num_CGCN_layers):
+            in_channels = d_model if index == 0 else hidden_channels
+            out_channels = d_model if index == num_CGCN_layers-1 else hidden_channels
+            self.chebConvs.append( ChebConv(in_channels, out_channels, Ks) )
+    
+        
+        # Layer Normalizations
+        self.layerNorms = nn.ModuleList()
+        for index in range(num_CGCN_layers // 2):
+            u = d_model if (index+1)*2 == num_CGCN_layers else hidden_channels
+            self.layerNorms.append( nn.LayerNorm(u) )
+        
+        # Dropouts
+        self.dropouts = nn.ModuleList()
+        for index in range(num_CGCN_layers):
+            self.dropouts.append( nn.Dropout(dropout) )
+        
+        
+        self.classifier  = nn.Linear(d_model, 1) # Transforms each node's into a single feature node
+
+    def forward(self, x, edge_index, weights): 
+        # Dynamically go over each ChebConv with layerNorm added after every 2nd chebConv
+        for idx, chebConv in enumerate(self.chebConvs):
+            x = chebConv(x, edge_index, weights)
+            
+            if (idx+1) % 2 == 0:
+                x = self.layerNorms[idx//2](x) # every 2nd iteration has this layer
+            
+            x = F.relu(x)
+            x = self.dropouts[idx](x)
+            
+            if not torch.isfinite(x).all():
+                raise ValueError(f"Layer#{idx} output NaNs/Infs")
+
+        return x
+
+class GNNArma(nn.Module):
+    """
+    GNN encoder using ARMA filters.
+    """
+    def __init__(self, num_ARMA_layers, hidden_channels, d_model_channels, 
+                 num_stacks=3, num_layers=2, dropout=0.3, leakyRelu_rate=0.1):
+        super(GNNArma, self).__init__()
+        
+        # ARMA convolutional graph layers (Dynamic definition)
+        self.ARMAconvs = nn.ModuleList()
+        for index in range(num_ARMA_layers):
+            in_channels = d_model_channels if index == 0 else hidden_channels
+            out_channels = d_model_channels if index == num_ARMA_layers-1 else hidden_channels
+            self.ARMAconvs.append( ARMAConv(in_channels, out_channels,
+                                  num_stacks=num_stacks, num_layers=num_layers) )
+        
+        # Layer Normalizations
+        self.layerNorms = nn.ModuleList()
+        for index in range(num_ARMA_layers // 2):
+            u = d_model_channels if (index+1)*2 == num_ARMA_layers else hidden_channels
+            self.layerNorms.append( nn.LayerNorm(u) )
+        
+        # Dropouts
+        self.dropouts = nn.ModuleList()
+        for index in range(num_ARMA_layers):
+            self.dropouts.append( nn.Dropout(dropout) )
+        
+        # Activation functions
+        self.leakyRelu = nn.LeakyReLU(leakyRelu_rate)
+
+    def forward(self, x, edge_index, weights):
+        # Dynamically go over each ArmaConv with layerNorm added after every 2nd ArmaConv
+        for idx, ARMALayer in enumerate(self.ARMAconvs):
+            x = ARMALayer(x, edge_index, weights)
+            if (idx+1) % 2 == 0:
+                x = self.layerNorms[idx//2](x) # every 2nd iteration has this layer
+            
+            x = self.leakyRelu(x)
+            x = self.dropouts[idx](x)
+            
+            if not torch.isfinite(x).all():
+                raise ValueError(f"Layer#{idx} output NaNs/Infs")
+            
+        return x
+
+
+# Experts class that holds candidate models
+class Experts(nn.Module):
+    def __init__(self, experts: list[nn.Module]):
+        super().__init__()
+        self.experts = nn.ModuleList(experts)
+
+    def forward(self, x, edge_index, weights, expert_idx: int):
+        # expert_idx can be int or a 0-dim tensor
+        if torch.is_tensor(expert_idx):
+            expert_idx = int(expert_idx.item())
+            
+        return self.experts[expert_idx](x, edge_index, weights)
+
+# Final model: Ecnoder-only Transformer that utilizes Graph&sparse Mixture of Experts
+class EOTGMoE(nn.Module):
+    # TODO: try soft MoE
+    # TODO: try applying an MLP to att_normalized before passing the updated features to the experts
+    # TODO: try the expert can start with the initial features + learnable scaler * computed so far features
+    # TODO: try node identity embeddings in the ProjectionWithLapPE class
+    def __init__(self, G, in_channels, d_model, d_router, num_head, dropout=0.1, 
+                 bias=True, num_nodes=118, numEOTGMoE_layers=1, leakyRelu_rate=0.1, 
+                 CGCN_config=None, ARMAConv_config=None):
+        super().__init__()
+        
+        ## Properties
+        self.numEOTGMoE_layers = numEOTGMoE_layers
+        self.num_nodes = num_nodes
+        
+        ## Embeddings inside the model
+        self.LapPE = ProjectionWithLapPE( in_channels, d_model, dropout=0.1, 
+                                         num_nodes=num_nodes, G=G, batch_size=1 )
+
+        ## Precompute diffusion bias once
+        diffusion_bias = compute_rw_diffusion_bias_from_nx( G, num_nodes=num_nodes )
+        
+        ## Define experts
+        # CGCN
+        assert CGCN_config is not None, "Provide the CGCN config"
+        expert1 = CGCN(CGCN_config["num_CGCN_layers"], d_model, CGCN_config["hidden_channels"], 
+                       CGCN_config["Ks"], dropout, num_nodes)
+        # GNN ARMA / ARMAConv
+        assert ARMAConv_config is not None, "Provide the ARMAConv config"
+        expert2 = GNNArma(ARMAConv_config["num_ARMA_layers"], ARMAConv_config["hidden_channels"], 
+                          d_model, ARMAConv_config["num_stacks"], ARMAConv_config["num_layers"], 
+                          dropout, leakyRelu_rate)
+        
+        self.list_of_experts = Experts([expert1, expert2])
+        
+        ## The main model (Dynamic definition) 
+        self.layers = nn.ModuleList([
+            TransformerEncoderGMoE(
+                d_model=d_model,
+                d_router=d_router,
+                num_head=num_head,
+                dropout=dropout,
+                list_of_experts=self.list_of_experts,
+                diffusion_bias=diffusion_bias
+            ) for _ in range(self.numEOTGMoE_layers)
+        ])
+        
+        ## Classifier
+        self.classifier = nn.Linear(d_model, 1)
+        
+        ## Layer Normalizations
+        self.layerNorms = nn.ModuleList()
+        for index in range(numEOTGMoE_layers // 2):
+            self.layerNorms.append( nn.LayerNorm(d_model) )
+
+    
+    def forward(self, x, edge_index, weights, batch):
+        """
+        output of attentions is passed to FFN to make a router decision and as a resid connection along with 
+        weighted adjacency matrix to the chosen expert as the initial values
+        """
+        # TODO: to be deleted
+        if torch.isnan(x).any() or torch.isnan(weights).any():
+            raise RuntimeError("Found NaN in inputs")
+
+        # Get the batch size
+        current_batchSize = int(batch.max().item()) + 1
+        
+        # Ensure flat node tensor matches B*N
+        assert x.size(0) == current_batchSize * self.num_nodes, \
+            f"x has {x.size(0)} nodes, expected {current_batchSize*self.num_nodes}"
+        
+        # Reshape to (B, N, F)
+        x = x.view(current_batchSize, self.num_nodes, -1).contiguous()
+        
+        # Get topology-aware positional encoding
+        x = self.LapPE(x)
+
+        # Pass through EOTGMoE layers
+        for idx, layer in enumerate(self.layers):
+            x = layer(x, edge_index, weights, padding_mask=None)
+            
+            # every other iteration apply linear normalization
+            if (idx+1) % 2 == 0:
+                x = self.layerNorms[idx//2](x)
+    
+        # Classification logits per node (Localizing an attack)
+        logits_nodes = self.classifier(x)
+    
+        # Squeeze => [B, N]
+        logits_nodes = logits_nodes.squeeze(-1)
+    
+        # Classification logits per graph (Identifying an attack)
+        logits_graph = logits_nodes.max(dim=1).values
+    
+        return logits_nodes, logits_graph

@@ -32,7 +32,7 @@ torch.set_printoptions(sci_mode=False)
 
 # Global Config
 dataset_config = {
-    "num_nodes": 14,
+    "num_nodes": 300,
     "normal_scaling": False,
     "standardize_data": True,
     "show_tsne": True,
@@ -53,7 +53,7 @@ elif dataset_config["num_nodes"] == 118:
     dataset_config["final_dataset_path"] = "../final_datasetIEEE118"
 elif dataset_config["num_nodes"] == 300:
     dataset_config["max_timesteps"] = 132471+1 # 5 samples didn't converge in the init_dataset.py file
-    dataset_config["tau_outliner"] = ??
+    dataset_config["tau_outliner"] = 14.6
     dataset_config["net_template"] = pn.case300()
     dataset_config["init_dataset_path"] = "../init_datasetIEEE300"
     dataset_config["final_dataset_path"] = "../final_datasetIEEE300"
@@ -437,7 +437,12 @@ def step_Ao( attacker, z0, x_hat, net, t):
 
 def worker_Ao(t_save, t_load, mu, cov_inv):
     # Generate Ybus and base unit of measurements from the current network
-    net = pn.case14()
+    if dataset_config["num_nodes"] == 14:
+        net = pn.case14()
+    elif dataset_config["num_nodes"] == 118:
+        net = pn.case118()
+    elif dataset_config["num_nodes"] == 300:
+        net = pn.case300()
     pp.runpp(net)                              # just to build net._ppc
     
     Y_ppc = net._ppc['internal']['Ybus'].toarray()

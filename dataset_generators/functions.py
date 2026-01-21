@@ -18,19 +18,23 @@ try:
     from model.CNN import CNN
     from model.MLP import MLP
     from model.LSTM import LSTM
+    from model.EOTGMoE import EOTGMoE
 except ImportError:
+    print("[WARNING] Models were not imported. Source: functions.py")
     GNNArma = None
     GNNArmaTransformer = None
     CGCN = None
     CNN = None
     MLP = None
     LSTM = None
+    EOTGMoE = None
 
 
 # TODO: To be deleted
 import sys
 # Enable reproducibility
-torch.backends.cudnn.deterministic = True
+torch.backends.cudnn.deterministic = False
+torch.backends.cudnn.benchmark = True
 random.seed(123)
 torch.manual_seed(123)
 torch.cuda.manual_seed(123)
@@ -306,19 +310,29 @@ def preparePyGDataset(config, FDIADataset):
     test_indices = all_indices[85001:100001]
 
     # Mix attacks and normal indices within the subsets
+    # [NOTE] Test is not shuffled for easier debugging
     random.shuffle(train_indices)
     random.shuffle(val_indices)
-    # ! Test is not shuffled for easier debugging
+    
+    if config.get("tuning", False):
+        train_indices = train_indices[:config["tune_train_samples"]]
+        val_indices   = val_indices[:config["tune_val_samples"]]
 
     # Get datasets
     train_dataset = FDIADataset(train_indices, config["dataset_root"])
     val_dataset = FDIADataset(val_indices, config["dataset_root"])
     test_dataset = FDIADataset(test_indices, config["dataset_root"])
+    
+    # Enable parallelism
+    num_workers = config.get("num_workers", 4)
+    dl_kwargs = dict(pin_memory=True, num_workers=num_workers)
+    if num_workers > 0:
+        dl_kwargs.update(dict(persistent_workers=True, prefetch_factor=2))
 
     # Define loaders for each data subset to sequentially load batches
-    train_loader = DataLoader(train_dataset, batch_size=config["batch_size"], shuffle=True, pin_memory=True )
-    valid_loader   = DataLoader(val_dataset, batch_size=1, shuffle=False, pin_memory=True)
-    test_loader = DataLoader(test_dataset, batch_size=1, shuffle=False)
+    train_loader = DataLoader(train_dataset, batch_size=config["batch_size"], shuffle=True, **dl_kwargs )
+    valid_loader = DataLoader(val_dataset, batch_size=1, shuffle=False, **dl_kwargs)
+    test_loader = DataLoader(test_dataset, batch_size=1, shuffle=False, **dl_kwargs)
 
     # Get input features (Size of X in the first dimension)
     # Supposed to be 4 (P, Q, V, angle) or 2 (P, Q)
@@ -539,6 +553,27 @@ def define_modelLSTM(hyperparams, config):
         
     return model
 
+def define_modelEOTGMoE(hyperparams, config):
+    if hyperparams == None:
+        model = EOTGMoE(
+            G=config["eotgmoe_specific"]["G"],
+            in_channels=config["in_channels"], 
+            d_model=config["eotgmoe_specific"]["d_model"],
+            d_router=config["eotgmoe_specific"]["d_router"],
+            num_head=config["eotgmoe_specific"]["num_head"],
+            dropout=config["eotgmoe_specific"]["dropout"],
+            bias=True, 
+            num_nodes=config["num_nodes"],
+            numEOTGMoE_layers=config["eotgmoe_specific"]["numEOTGMoE_layers"], 
+            leakyRelu_rate=config["eotgmoe_specific"]["leakyRelu_rate"], 
+            CGCN_config=config["eotgmoe_specific"]["CGCN_config"], 
+            ARMAConv_config=config["eotgmoe_specific"]["ARMAConv_config"]
+        )
+    else:
+        sys.exit("Not implemented just yet...")
+    
+    return model
+
 # -- Training & evaluation functions --
 def train_epoch(model, optimizer, epoch, train_loader, criterion, 
                 scheduler, config, device, autocast, use_amp, scaler):
@@ -601,72 +636,6 @@ def train_epoch(model, optimizer, epoch, train_loader, criterion,
 
     # avg per minibatch
     return (total_loss / len(train_loader)).item()
-
-
-def train_epoch_old(model, optimizer, epoch, train_loader, criterion, 
-                scheduler, config, device, autocast, use_amp, scaler):
-    # TO BE DELETED
-    gradSpike = False
-    
-    # Turn on the training mode to include features like GraphNorm normalization
-    model.train()
-    
-    # Declare default value for loss and # of batches(steps) for grad accumulation
-    total_loss = torch.zeros(()).to(device)
-    accum_steps = 64 # 64 mini batches filled with 4 samples = 256 samples per optimizer.step()
-    
-    # Reset accumulated grads
-    optimizer.zero_grad()
-    
-    for minibatch_id, minibatch in enumerate(train_loader):
-        minibatch = minibatch.to(device)
-        
-        with autocast(device_type=device.type if device.type!='cpu' else 'cuda',
-                      enabled=use_amp):
-            # Get targets for the batch
-            target_nodes = minibatch.y
-            target_graph = minibatch.y_graph
-            
-            # Get model's raw output (logits)
-            logits_nodes, logits_graph = model(minibatch.x, 
-                           minibatch.edge_index, 
-                           weights=minibatch.edge_attr,
-                           batch=minibatch.batch)
-            
-            # Compute loss and save it
-            loss = criterion(logits_nodes.view(-1), target_nodes)
-            loss += (criterion(logits_graph, target_graph.squeeze(0)))
-            total_loss += (loss.item()/accum_steps)
-
-        # Scale down the loss so that the grads are averaged over accum_steps
-        scaler.scale(loss / accum_steps).backward()
-        
-        # Gradient Accumulation to simulate 2^8 samples per batch while maintaining low RAM usage
-        if (minibatch_id+1) % accum_steps == 0:
-            # Clip gradients so their total L2 norm ≤ 1
-            clip_grad_norm_(model.parameters(), max_norm=10.0)
-            
-            # Applying grads
-            # print(f"Epoch#{epoch}, Batch#{(minibatch_id // accum_steps):04d} | Current loss: {loss:.4f}\n")
-            scaler.step(optimizer)
-            scheduler.step()
-            scaler.update()
-            optimizer.zero_grad()
-    
-    # Extra gradient step to make sure there are no leftovers
-    if (minibatch_id + 1) % accum_steps != 0:
-        # Clip gradients so their total L2 norm ≤ 1
-        clip_grad_norm_(model.parameters(), max_norm=1.0)
-        
-        # Applying grads
-        # print(f"Epoch#{epoch}, Last batch\n")
-        scaler.step(optimizer)
-        scaler.update()
-        scheduler.step()
-        optimizer.zero_grad()
-        
-    return (total_loss / len(train_loader)).item()
-
 
 def validate(model, valid_loader, criterion, config, device):
     model.eval()
@@ -757,9 +726,10 @@ def validate(model, valid_loader, criterion, config, device):
         p_b = TP_b[attacked].float() / (TP_b[attacked] + FP_b[attacked] + eps)
         r_b = TP_b[attacked].float() / (TP_b[attacked] + FN_b[attacked] + eps)
         f1_b = 2 * p_b * r_b / (p_b + r_b + eps)
+        
+        F1_95_NW += (f1_b >= 0.95).long().sum()
+        F1_5_NW  += (f1_b <= 0.05).long().sum()
 
-    F1_95_NW += (f1_b >= 0.95).long().sum()
-    F1_5_NW  += (f1_b <= 0.05).long().sum()
 
     # Graph detection metrics
     det_FA     = gFP.float() / (gFP + gTN + eps)
