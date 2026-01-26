@@ -90,6 +90,7 @@ class ProjectionWithLapPE(nn.Module):
 
         self.layernorm = nn.LayerNorm(self.d_model)
         self.dropout = nn.Dropout(p=dropout)
+        self.lap_pe_scale = nn.Parameter(torch.tensor(0.5))
         
         # Ensure graph has been passed to the init method
         assert G is not None, "Networkx graph G is None in EmbeddingWithProjection's initialization method"
@@ -110,7 +111,7 @@ class ProjectionWithLapPE(nn.Module):
         
         # In addition, we apply dropout to the sums of the embeddings 
         # in both the encoder and decoder stacks. For the base model, we use a rate of Pdrop = 0.1.
-        normalized_sum = self.layernorm(x + lap_pe)
+        normalized_sum = self.layernorm(x + self.lap_pe_scale * lap_pe)
         final_output = self.dropout(normalized_sum)
         return final_output
 
@@ -288,13 +289,17 @@ class TransformerEncoderGMoE(nn.Module):
     """
 
     def __init__( self, d_model, d_router, num_head, dropout, 
-        list_of_experts, diffusion_bias ):
+        list_of_experts, diffusion_bias, router_entropy_weight,
+        router_z_loss_weight, router_temperature ):
         super().__init__()
         
         # Properties
         self.d_model = d_model
         self.d_router = d_router
         self.list_of_experts = list_of_experts
+        self.router_entropy_weight = router_entropy_weight
+        self.router_z_loss_weight = router_z_loss_weight
+        self.router_temperature = router_temperature
 
         
         # Attention sublayer
@@ -319,10 +324,14 @@ class TransformerEncoderGMoE(nn.Module):
         # layer-normalization layer
         self.LayerNorm_att = nn.LayerNorm(self.d_model)
         self.LayerNorm_moe = nn.LayerNorm(self.d_model)
+        
+        # Residual scaling (helps localization stability)
+        self.att_res_scale = nn.Parameter(torch.tensor(0.1))  # learns the importance of attention
+        self.moe_res_scale = nn.Parameter(torch.tensor(1.0))  # keeps experts strong
 
         
-    def forward(self, embed_input, edge_index, weights, padding_mask=None):
-       
+    def forward(self, embed_input, edge_index, weights, padding_mask=None, return_moe_aux=False):       
+        eps = 1e-9
         batch_size, seq_len, _ = embed_input.size()
         
         ## Self-attention 
@@ -331,28 +340,58 @@ class TransformerEncoderGMoE(nn.Module):
         
         # Apply dropout before layer normalization for each sublayer
         att_sublayer = self.dropout(att_sublayer)
-        # Layer normalization with Residual connection from the original input
-        att_normalized = self.LayerNorm_att(embed_input + att_sublayer)           # [batch_size, sequence_length, d_model]
+        # Layer normalization with scaled Residual connection from the original input
+        att_normalized = self.LayerNorm_att(embed_input + self.att_res_scale * att_sublayer)           # [batch_size, sequence_length, d_model]
         
         ## FFN as a router
         ffn_sublayer = self.ffn(att_normalized)                                   # [batch_size, sequence_length, d_model]
    
-        ## MoE (hard)
-        # Get the Expert ID
-        router_logits = ffn_sublayer.mean(dim=(0, 1))                             # (num_experts,)
-        expert_id = int(router_logits.argmax(dim=-1).item())
-        
-        # Flatten (B,N,d_model) -> (B*N,d_model) because PyG convs do not accept batches
+        ## MoE trainable router (straight-through) + small aux losses
+        # Router logits from FFN output (float32 for stability)
+        router_logits = ffn_sublayer.mean(dim=(0, 1)).float()
+
+        # Temperature
+        """
+            Low temperature (T < 1) → sharp, confident decisions
+            High temperature (T > 1) → soft, uncertain decisions
+        """
+        T = max(float(self.router_temperature), 1e-6)
+        router_logits = router_logits / T
+
+        # Probabilities
+        router_probs = F.softmax(router_logits, dim=-1)  # (E,)
+
+        # Top-1 expert (still hard in forward)
+        expert_id = int(torch.argmax(router_probs, dim=-1).item())
+
+        # Straight-through gate scalar (forward=1, backward=softmax grad)
+        one_hot = torch.zeros_like(router_probs)
+        one_hot[expert_id] = 1.0
+        gate_st = one_hot + router_probs - router_probs.detach()
+        gate_selected = gate_st[expert_id]  # scalar
+
+        # Flatten (B,N,d_model) -> (B*N,d_model)
         x_flat = att_normalized.reshape(batch_size * seq_len, self.d_model)
-        
-        # Apply the expert
+
+        # Apply only the selected expert (efficient)
         moe_flat = self.list_of_experts(x_flat, edge_index, weights, expert_idx=expert_id)
-        
+
+        # Multiply by ST scalar gate (forward unchanged, backward trains router)
+        moe_flat = moe_flat * gate_selected
+
         # Unflatten back to (B,N,d_model)
         moe_out = moe_flat.view(batch_size, seq_len, self.d_model)
-        
-        ## Apply dropout + Residual connection from the Attention block
-        moe_out = self.dropout(moe_out)
-        final_out = att_normalized + moe_out
 
+        # Dropout + scaled residual + LN
+        moe_out = self.dropout(moe_out)
+        final_out = self.LayerNorm_moe(att_normalized + self.moe_res_scale * moe_out)
+
+        # Aux losses
+        entropy = -(router_probs * (router_probs + eps).log()).sum()    # ecnourages expert diversity
+        z_loss = torch.logsumexp(router_logits, dim=-1).pow(2)          # discourages big logits
+        moe_aux_loss = (-entropy) * self.router_entropy_weight + z_loss * self.router_z_loss_weight
+
+        if return_moe_aux:
+            return final_out, moe_aux_loss, expert_id
+        
         return final_out

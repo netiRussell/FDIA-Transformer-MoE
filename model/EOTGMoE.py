@@ -124,7 +124,8 @@ class EOTGMoE(nn.Module):
     # TODO: try node identity embeddings in the ProjectionWithLapPE class
     def __init__(self, G, in_channels, d_model, d_router, num_head, dropout=0.1, 
                  bias=True, num_nodes=118, numEOTGMoE_layers=1, leakyRelu_rate=0.1, 
-                 CGCN_config=None, ARMAConv_config=None):
+                 CGCN_config=None, ARMAConv_config=None, router_entropy_weight=0.0,
+                 router_z_loss_weight=0.0, router_temperature=1.0):
         super().__init__()
         
         ## Properties
@@ -132,7 +133,7 @@ class EOTGMoE(nn.Module):
         self.num_nodes = num_nodes
         
         ## Embeddings inside the model
-        self.LapPE = ProjectionWithLapPE( in_channels, d_model, dropout=0.1, 
+        self.LapPE = ProjectionWithLapPE( in_channels, d_model, dropout=dropout, 
                                          num_nodes=num_nodes, G=G, batch_size=1 )
 
         ## Precompute diffusion bias once
@@ -159,17 +160,18 @@ class EOTGMoE(nn.Module):
                 num_head=num_head,
                 dropout=dropout,
                 list_of_experts=self.list_of_experts,
-                diffusion_bias=diffusion_bias
+                diffusion_bias=diffusion_bias,
+                router_entropy_weight=router_entropy_weight,
+                router_z_loss_weight=router_z_loss_weight,
+                router_temperature=router_temperature
             ) for _ in range(self.numEOTGMoE_layers)
         ])
         
         ## Classifier
         self.classifier = nn.Linear(d_model, 1)
         
-        ## Layer Normalizations
-        self.layerNorms = nn.ModuleList()
-        for index in range(numEOTGMoE_layers // 2):
-            self.layerNorms.append( nn.LayerNorm(d_model) )
+        ## Final layer normalization
+        self.final_ln = nn.LayerNorm(d_model)
 
     
     def forward(self, x, edge_index, weights, batch):
@@ -193,14 +195,29 @@ class EOTGMoE(nn.Module):
         
         # Get topology-aware positional encoding
         x = self.LapPE(x)
+        
+        # Collect MoE stats only during training
+        if self.training:
+            self.moe_aux_loss = torch.zeros((), device=x.device, dtype=torch.float32)
+            self.moe_expert_counts = torch.zeros(
+                len(self.list_of_experts.experts), device=x.device, dtype=torch.long
+            )
+        else:
+            self.moe_aux_loss = None
+            self.moe_expert_counts = None
 
         # Pass through EOTGMoE layers
         for idx, layer in enumerate(self.layers):
-            x = layer(x, edge_index, weights, padding_mask=None)
-            
-            # every other iteration apply linear normalization
-            if (idx+1) % 2 == 0:
-                x = self.layerNorms[idx//2](x)
+            # Collect MoE stats only during training
+            if self.training:
+                x, aux, expert_id = layer(x, edge_index, weights, padding_mask=None, return_moe_aux=True)
+                self.moe_aux_loss = self.moe_aux_loss + aux
+                self.moe_expert_counts[expert_id] += 1
+            else:
+                x = layer(x, edge_index, weights, padding_mask=None, return_moe_aux=False)
+    
+        # Final layer normalization
+        x = self.final_ln(x)
     
         # Classification logits per node (Localizing an attack)
         logits_nodes = self.classifier(x)
