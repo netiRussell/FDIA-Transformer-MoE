@@ -33,13 +33,13 @@ if __name__ == '__main__':
                   "dataset_root": "./final_datasetIEEE118",
                   "accumulated_batch_size": 256,
                   "in_channels": 2,
-                  "early_stop_patience": 4,
+                  "early_stop_patience": 15,
                   "num_workers": 4,
                   
                   "tuning": True,              # only True during Optuna
                   "tune_train_samples": 30000,
                   "tune_val_samples": 4000,
-                  "tune_num_epochs": 100,
+                  "tune_num_epochs": 256,
                   
                   
                   "num_nodes": 118,
@@ -47,7 +47,7 @@ if __name__ == '__main__':
                   "batch_size": 4, # 256 with gradient accumulation
                   "n_lrWarmup_steps": 500, # 1 batch = 1 step
                   
-                  "model_selected": 0,
+                  "model_selected": 1,
                       #0 = CGCN
                       #1 = ARMAConv
                       #2 = ARMA-Transformer
@@ -55,7 +55,7 @@ if __name__ == '__main__':
                       #4 = MLP
                       #5 = LSTM
                       
-                  "optuna_study_name": "studyCGCN_01_20_26",
+                  "optuna_study_name": "studyARMAConv_01_24_26",
     
                   
                   "cgcn_specific": {
@@ -147,7 +147,6 @@ if __name__ == '__main__':
     
     # - Scaler and Autocast -
     use_amp = (device.type == 'cuda')  # or make it a config flag
-    scaler = GradScaler(enabled=use_amp)
     
     n_lrWarmup_steps = 0
     if( config["model_selected"] == 0 ):
@@ -368,8 +367,13 @@ if __name__ == '__main__':
                 optimizer, schedulers=[scheduler1, scheduler2], milestones=[n_lrWarmup_steps]
             )
             
+            # Define a new scaler
+            scaler = GradScaler(enabled=use_amp)
+            
             # - Training&Validating of the model -
-            for epoch in range(config["num_epochs"]):
+            trial.set_user_attr("last_epoch", num_epochs)
+            for epoch in range(num_epochs):
+                
                 print(f"\n\nCurrent trial: {trial.number}")  
                 print(f"Epoch {epoch}")
                 
@@ -397,27 +401,38 @@ if __name__ == '__main__':
                     print("----------------------------------------------------\n\n")
             
                     # track best value 
-                    improved = (f1_95_nw > best_score + min_delta)
+                    score = 0.5*det_f1 + 0.5*f1_95_sw
+                    improved = (score > best_score + min_delta)
                     if improved:
-                        best_score = f1_95_nw
+                        best_score = score
                         best_epoch = epoch
                         patience_counter = 0
                     else:
                         patience_counter += 1
                 
                     # report a monotonic series
-                    trial.report(best_score, epoch)
+                    trial.report(score, epoch+1)
                     
                     # Handle pruning based on the intermediate value
                     if trial.should_prune():
+                        trial.set_user_attr("last_epoch", epoch)
                         raise optuna.exceptions.TrialPruned()
                 
                     # Early pruning to avoid overfitting
                     if patience_counter >= patience:
-                        raise optuna.exceptions.TrialPruned()
-        
+                        trial.set_user_attr("last_epoch", epoch)
+                        break
+            
             trial.set_user_attr("best_epoch", best_epoch)
             return best_score
+        
+        # Catching error
+        except (AssertionError, FloatingPointError, ValueError, RuntimeError) as e:
+            # Store error message
+            trial.set_user_attr("failed_reason", repr(e))
+    
+            # The trial will be counted as PRUNED (not FAILED):
+            raise optuna.exceptions.TrialPruned()
         
         # Free GPU memory between each trial
         finally:
@@ -448,7 +463,7 @@ if __name__ == '__main__':
                                 direction="maximize", 
                                 sampler=TPESampler(multivariate=True, group=True, n_startup_trials=20),
                                 pruner=optuna.pruners.HyperbandPruner(
-                                    min_resource=4,
+                                    min_resource=10,
                                     max_resource=config.get("tune_num_epochs", config["num_epochs"]),
                                     reduction_factor=3
                                 ),
@@ -458,7 +473,7 @@ if __name__ == '__main__':
                                 )
     
     # Study with aggressive sampling
-    study.optimize(objective, n_trials=200, timeout=None)
+    study.optimize(objective, n_trials=300, timeout=None)
         
     """ In case you want to mix samplers in a single tuning run
     # Studying with fine sampling
