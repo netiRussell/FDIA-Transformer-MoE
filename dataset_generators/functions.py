@@ -10,6 +10,7 @@ from torch_geometric.loader import DataLoader
 import pandapower.topology as pptop
 import networkx as nx
 from torch.nn.utils import clip_grad_norm_
+import torch.nn.functional as F
 
 try:
     from model.ARMA import GNNArma
@@ -567,7 +568,11 @@ def define_modelEOTGMoE(hyperparams, config):
             numEOTGMoE_layers=config["eotgmoe_specific"]["numEOTGMoE_layers"], 
             leakyRelu_rate=config["eotgmoe_specific"]["leakyRelu_rate"], 
             CGCN_config=config["eotgmoe_specific"]["CGCN_config"], 
-            ARMAConv_config=config["eotgmoe_specific"]["ARMAConv_config"]
+            ARMAConv_config=config["eotgmoe_specific"]["ARMAConv_config"],
+            
+            router_entropy_weight=config["eotgmoe_specific"]["router_entropy_weight"],
+            router_z_loss_weight=config["eotgmoe_specific"]["router_z_loss_weight"],
+            router_temperature=config["eotgmoe_specific"]["router_temperature"],
         )
     else:
         sys.exit("Not implemented just yet...")
@@ -583,6 +588,13 @@ def train_epoch(model, optimizer, epoch, train_loader, criterion,
     accum_steps = max(1, config["accumulated_batch_size"] // config["batch_size"])
 
     total_loss = torch.zeros((), device=device)  # stays on GPU
+    
+    # for MoE model only, MoE epoch stats
+    moe_aux_total = torch.zeros((), device=device)
+    expert_counts_epoch = None
+    if config["model_selected"] == 6:
+        num_experts = len(model.list_of_experts.experts)
+        expert_counts_epoch = torch.zeros(num_experts, device=device, dtype=torch.long)
 
     optimizer.zero_grad(set_to_none=True)
 
@@ -598,12 +610,32 @@ def train_epoch(model, optimizer, epoch, train_loader, criterion,
             # normalize shapes
             logits_nodes = logits_nodes.reshape(-1)
             targets_nodes = batch.y.to(logits_nodes.dtype)
+            
+            # Graph loss
+            targets_graph = batch.y_graph.reshape(-1).to(logits_graph.dtype)
+            loss_graph = F.binary_cross_entropy_with_logits(
+                logits_graph.reshape(-1).float(),
+                targets_graph.float()
+            )
 
-            # raw loss for logging
-            raw_loss = criterion(logits_nodes, targets_nodes)
+            # raw loss for logging (node + graph losses)
+            raw_loss = criterion(logits_nodes, targets_nodes) + 0.5*loss_graph
+            
+            # for MoE model only, add MoE auxiliary loss (router regularization)
+            if config.get("model_selected", None) == 6 and hasattr(model, "moe_aux_loss"):
+                if model.moe_aux_loss is not None:
+                    raw_loss = raw_loss + model.moe_aux_loss
 
         # accumulate loss for logging
         total_loss += raw_loss.detach()
+        
+        # for MoE model only, collect MoE stats
+        if expert_counts_epoch is not None:
+            if model.moe_expert_counts is not None:
+                expert_counts_epoch += model.moe_expert_counts.to(device).long()
+        if config["model_selected"] == 6:
+            if model.moe_aux_loss is not None:
+                moe_aux_total += model.moe_aux_loss.detach()
 
         # divide only for backward to average gradients across accum_steps
         loss_for_backward = raw_loss / accum_steps
@@ -633,6 +665,11 @@ def train_epoch(model, optimizer, epoch, train_loader, criterion,
             scaler.update()
             optimizer.zero_grad(set_to_none=True)
             scheduler.step()
+
+    # for MoE model only,store MoE epoch stats on the model for easy printing in train.py
+    if expert_counts_epoch is not None:
+        model.moe_expert_counts_epoch = expert_counts_epoch.detach().cpu()
+        model.moe_aux_loss_epoch = (moe_aux_total / len(train_loader)).item()
 
     # avg per minibatch
     return (total_loss / len(train_loader)).item()

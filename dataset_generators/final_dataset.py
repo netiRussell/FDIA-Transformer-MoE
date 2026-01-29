@@ -32,7 +32,7 @@ torch.set_printoptions(sci_mode=False)
 
 # Global Config
 dataset_config = {
-    "num_nodes": 300,
+    "num_nodes": 118,
     "normal_scaling": False,
     "standardize_data": True,
     "show_tsne": True,
@@ -50,7 +50,7 @@ elif dataset_config["num_nodes"] == 118:
     dataset_config["tau_outliner"] = 3.43
     dataset_config["net_template"] = pn.case118()
     dataset_config["init_dataset_path"] = "../init_datasetIEEE118"
-    dataset_config["final_dataset_path"] = "../final_datasetIEEE118"
+    dataset_config["final_dataset_path"] = "../final_datasetNEWIEEE118"
 elif dataset_config["num_nodes"] == 300:
     dataset_config["max_timesteps"] = 132471+1 # 5 samples didn't converge in the init_dataset.py file
     dataset_config["tau_outliner"] = 14.6
@@ -469,10 +469,11 @@ def worker_Ao(t_save, t_load, mu, cov_inv):
     
     
     # Save current attacked sample
-    np.save(f'{dataset_config["final_dataset_path"]}/Z_{t_save}.npy', z_att)
+    # Use measurements just like all the other FDIAs
+    np.save(f'{dataset_config["final_dataset_path"]}/X_{t_save}.npy', z_att)
         
     # Estimated X
-    np.save(f'{dataset_config["final_dataset_path"]}/X_{t_save}.npy', x_est)
+    np.save(f'{dataset_config["final_dataset_path"]}/Xest_{t_save}.npy', x_est)
     
     # Attach "attacked" graph-level flag to the target
     y = np.concatenate([y, [1]])
@@ -675,6 +676,30 @@ The data(100'000 samples) is splt into:
         - 2000 Ad
 """
 
+"""
+The data(100'000 samples) is splt into:
+    Training: 70% = 70'000 (0->70'000)
+        - 35000 healthy (50%)
+        - 17500 Ao      (25%)
+        - 0 Ar
+        - 0 As
+        - 17500 Ad      (25%)
+        
+    Validation: 15% = 15'000 (70'001->85'000)
+        - 7500 healthy (50%)
+        - 3750 Ao      (25%)
+        - 0 Ar
+        - 0 As
+        - 3750 Ad      (25%)
+    
+    Test: 15% = 15'000 (85'001->100'000)
+        - 7500 healthy (50%)
+        - 1875 Ao      (12.5%)
+        - 1875 Ar      (12.5%)
+        - 1875 As      (12.5%)
+        - 1875 Ad      (12.5%)
+"""
+
 if __name__ == '__main__':
     import multiprocessing as mp
     
@@ -682,14 +707,14 @@ if __name__ == '__main__':
     
     # ! ---- Training set ---- !
     # -- Generate honest samples (not-attacked) --
-    for t in range(1, 28001):
+    for t in range(1, 35001):
       print(f"\nNot-attacked, Current cycle: #{t}")
       generate_honest(t)  
       
     # -- Get per-bus mean and covariance for (P,Q) --
     # Collect healthy files
     Z_files = []
-    for i in range(1, 28001):
+    for i in range(1, 35001):
         fn = f"{dataset_config['final_dataset_path']}/X_{i}.npy"
         if not os.path.exists(fn):
             raise RuntimeError(f"{fn} missing")
@@ -727,69 +752,50 @@ if __name__ == '__main__':
     print("\nPer-bus covarience and mean have been computed. Starting the Ao generation...")
     
     # -- Generate Ao (Train) --    
-    generate_Ao(28001, 38501, mu, cov_inv) 
+    generate_Ao(35001, 52501, mu, cov_inv) 
     
     # -- Generate Ao (Validation) --
-    generate_Ao(77001, 79001, mu, cov_inv)  
+    generate_Ao(77501, 81251, mu, cov_inv)  
     
     # -- Generate Ao (Test)--
-    generate_Ao(92001, 94001, mu, cov_inv)
+    generate_Ao(92501, 94376, mu, cov_inv)
 
     # -- Generate Ad --
-    for t in range(38501, 49001):
+    for t in range(52501, 70001):
       print(f"\n: Current cycle: #{t}")
       generate_Ad(t, mu, cov_sam)
-     
+    
+    
+    # ! ---- Validation set ---- !
+    
+    # -- Generate honest samples (not-attacked) --
+    for t in range(70001, 77501):
+      print(f"\nNot-attacked, Current cycle: #{t}")
+      generate_honest(t)
+
+    # -- Generate Ad --
+    for t in range(81251, 85001):
+      print(f"\n: Current cycle: #{t}")
+      generate_Ad(t, mu, cov_sam)    
+    
+    # ! ---- Test set ---- !
+    # -- Generate honest samples (not-attacked) --
+    for t in range(85001, 92501):
+      print(f"\nNot-attacked, Current cycle: #{t}")
+      generate_honest(t)
+    
+    # -- Generate Ad --
+    for t in range(94376, 98126):
+      print(f"\n: Current cycle: #{t}")
+      generate_Ad(t, mu, cov_sam)
+
     # -- Generate As -- 
-    for t in range(49001, 59501):
+    for t in range(98126, 98001):
       print(f"\nCurrent cycle: #{t}")
       generate_As(t)
     
     # -- Generate Ar --
     tau = 4
-    for t in range(59501, 70001):
-      print(f"\nCurrent cycle: #{t}")
-      generate_Ar(tau, t)
-    
-    # ! ---- Validation set ---- !
-    
-    # -- Generate honest samples (not-attacked) --
-    for t in range(70001, 77001):
-      print(f"\nNot-attacked, Current cycle: #{t}")
-      generate_honest(t)
-
-    # -- Generate Ad --
-    for t in range(79001, 81001):
-      print(f"\n: Current cycle: #{t}")
-      generate_Ad(t, mu, cov_sam)    
-    
-    # -- Generate As -- 
-    for t in range(81001, 83001):
-      print(f"\nCurrent cycle: #{t}")
-      generate_As(t)
-    
-    # -- Generate Ar --
-    for t in range(83001, 85001):
-      print(f"\nCurrent cycle: #{t}")
-      generate_Ar(tau, t)
-    
-    # ! ---- Test set ---- !
-    # -- Generate honest samples (not-attacked) --
-    for t in range(85001, 92001):
-      print(f"\nNot-attacked, Current cycle: #{t}")
-      generate_honest(t)
-    
-    # -- Generate Ad --
-    for t in range(94001, 96001):
-      print(f"\n: Current cycle: #{t}")
-      generate_Ad(t, mu, cov_sam)
-
-    # -- Generate As -- 
-    for t in range(96001, 98001):
-      print(f"\nCurrent cycle: #{t}")
-      generate_As(t)
-    
-    # -- Generate Ar --
     for t in range(98001, 100001):
       print(f"\nCurrent cycle: #{t}")
       generate_Ar(tau, t)
@@ -802,7 +808,7 @@ if __name__ == '__main__':
         Z_list = []
         
         # Healthy samples only
-        for i in range(1, 28001):
+        for i in range(1, 35001):
             file_path = os.path.join(root, f"X_{i}.npy")
             if os.path.exists(file_path):  # check if file exists
                 Z_list.append(file_path)
