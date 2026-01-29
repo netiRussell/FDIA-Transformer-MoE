@@ -47,7 +47,7 @@ if __name__ == '__main__':
                   "batch_size": 4, # 256 with gradient accumulation
                   "n_lrWarmup_steps": 500, # 1 batch = 1 step
                   
-                  "model_selected": 1,
+                  "model_selected": 0,
                       #0 = CGCN
                       #1 = ARMAConv
                       #2 = ARMA-Transformer
@@ -55,7 +55,7 @@ if __name__ == '__main__':
                       #4 = MLP
                       #5 = LSTM
                       
-                  "optuna_study_name": "studyARMAConv_01_24_26",
+                  "optuna_study_name": "studyARMAConv_01_28_26",
     
                   
                   "cgcn_specific": {
@@ -207,6 +207,8 @@ if __name__ == '__main__':
             # Initialization of variables for early pruning
             patience_counter = 0
             best_score = -float("inf")
+            f1_best_score = -float("inf")
+            det_best_score = -float("inf")
             best_epoch = -1
             min_delta = 1e-4
             patience = config.get("early_stop_patience", 4)
@@ -404,6 +406,8 @@ if __name__ == '__main__':
                     score = 0.5*det_f1 + 0.5*f1_95_sw
                     improved = (score > best_score + min_delta)
                     if improved:
+                        f1_best_score = f1_95_sw
+                        det_best_score = det_f1
                         best_score = score
                         best_epoch = epoch
                         patience_counter = 0
@@ -416,6 +420,8 @@ if __name__ == '__main__':
                     # Handle pruning based on the intermediate value
                     if trial.should_prune():
                         trial.set_user_attr("last_epoch", epoch)
+                        trial.set_user_attr("f1_best_score", f1_best_score)
+                        trial.set_user_attr("det_best_score", det_best_score)
                         raise optuna.exceptions.TrialPruned()
                 
                     # Early pruning to avoid overfitting
@@ -424,6 +430,8 @@ if __name__ == '__main__':
                         break
             
             trial.set_user_attr("best_epoch", best_epoch)
+            trial.set_user_attr("f1_best_score", f1_best_score)
+            trial.set_user_attr("det_best_score", det_best_score)
             return best_score
         
         # Catching error

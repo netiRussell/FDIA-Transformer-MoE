@@ -50,8 +50,8 @@ if __name__ == '__main__':
                   "dataset_root": "./final_datasetIEEE118",
                   "accumulated_batch_size": 256, # this is when the backpropagation takes place
                   "in_channels": 2,
-                  "early_stop_patience": 10,
-                  "patience_warmup": 50, # number of epochs before the patience counter starts working
+                  "early_stop_patience": 15,
+                  "patience_warmup": 30, # number of epochs before the patience counter starts working
                   "num_workers": 4,
                   
                   
@@ -148,35 +148,35 @@ if __name__ == '__main__':
                       },
                   
                   "eotgmoe_specific": {
-                      "lr": 2e-4, 
-                      "weight_decay": 5e-4,
-                      "n_lrWarmup_steps": 500, # 1 batch = 1 step
+                      "lr": 3e-4, 
+                      "weight_decay": 1e-3,
+                      "n_lrWarmup_steps": 800, # 1 batch = 1 step
                       
                       "d_model": 128,    # channels of a transformer-encoder
-                      "d_router": 512,  # channels for FFN-like router
+                      "d_router": 256,  # channels for FFN-like router
                       "num_head": 8,    # num of transformer heads
-                      "dropout": 0.20,  # dropout
-                      "numEOTGMoE_layers": 1,
+                      "dropout": 0.25,  # dropout
+                      "numEOTGMoE_layers": 2,
                       "leakyRelu_rate": 0.1,
                       
                       "CGCN_config": {
-                          "num_CGCN_layers": 3,
+                          "num_CGCN_layers": 4,
                           "hidden_channels": 128,
-                          "Ks": 3,
+                          "Ks": 4,
                           },
                           
                       "ARMAConv_config": {
-                          "num_ARMA_layers": 2, 
+                          "num_ARMA_layers": 3, 
                           "hidden_channels": 128,
                           "num_stacks": 3,  # K
                           "num_layers": 2,    
                           },
                         
-                      "pos_weight": 2.5,
-                      "router_entropy_weight": 3e-3,   # encourages using multiple experts (prevents collapse)
-                      "router_z_loss_weight": 1e-4,    # stabilizes router logits (Switch-style z-loss)
-                      "router_temperature": 1.3,       # >1 softer, <1 sharper routing
-                      "router_lr_mult": 1.5,           # router LR multiplier vs base LR
+                      "pos_weight": 6,
+                      "router_entropy_weight": 5e-3,   # encourages using multiple experts (prevents collapse)
+                      "router_z_loss_weight": 5e-4,    # stabilizes router logits (Switch-style z-loss)
+                      "router_temperature": 1.0,       # >1 softer, <1 sharper routing
+                      "router_lr_mult": 1.0,           # router LR multiplier vs base LR
                       }
                   
               }
@@ -265,14 +265,7 @@ if __name__ == '__main__':
         else:
             raise IndexError("Incorrect config['num_nodes'] provided")
     
-        config["eotgmoe_specific"]["G"] = pptop.create_nxgraph(
-            net,
-            respect_switches=True,
-            include_lines=True,
-            include_trafos=True,
-            multi=False,                 # Graph (no parallel edges)
-            include_out_of_service=False # default; only in_service buses are included
-        )
+        config["eotgmoe_specific"]["G"] = pptop.create_nxgraph(net, respect_switches=False, include_impedances=False)
         
         model = define_modelEOTGMoE(None, config).to(device)
         lr = config["eotgmoe_specific"]["lr"]

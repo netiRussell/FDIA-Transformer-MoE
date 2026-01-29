@@ -347,8 +347,8 @@ class TransformerEncoderGMoE(nn.Module):
         ffn_sublayer = self.ffn(att_normalized)                                   # [batch_size, sequence_length, d_model]
    
         ## MoE trainable router (straight-through) + small aux losses
-        # Router logits from FFN output (float32 for stability)
-        router_logits = ffn_sublayer.mean(dim=(0, 1)).float()
+        # Router logits from FFN output (float32 for stability) per graph
+        router_logits = ffn_sublayer.mean(dim=1).float()
 
         # Temperature
         """
@@ -357,39 +357,73 @@ class TransformerEncoderGMoE(nn.Module):
         """
         T = max(float(self.router_temperature), 1e-6)
         router_logits = router_logits / T
+        
+        # Add Gumbel noise only during trainin (prevents early “winner-takes-all”)
+        if self.training:
+            g = -torch.log(-torch.log(torch.rand_like(router_logits) + eps) + eps)
+            router_logits = router_logits + 0.5 * g 
 
         # Probabilities
-        router_probs = F.softmax(router_logits, dim=-1)  # (E,)
+        router_probs = F.softmax(router_logits, dim=-1)  # (B,E)
 
         # Top-1 expert (still hard in forward)
-        expert_id = int(torch.argmax(router_probs, dim=-1).item())
+        expert_id = torch.argmax(router_probs, dim=-1) # (B,)
 
-        # Straight-through gate scalar (forward=1, backward=softmax grad)
-        one_hot = torch.zeros_like(router_probs)
-        one_hot[expert_id] = 1.0
-        gate_st = one_hot + router_probs - router_probs.detach()
-        gate_selected = gate_st[expert_id]  # scalar
+        # Compute a meaningful router scaler per graph
+        p_sel = router_probs.gather(1, expert_id[:, None]).squeeze(1)  # (B,)
 
         # Flatten (B,N,d_model) -> (B*N,d_model)
         x_flat = att_normalized.reshape(batch_size * seq_len, self.d_model)
-
-        # Apply only the selected expert (efficient)
-        moe_flat = self.list_of_experts(x_flat, edge_index, weights, expert_idx=expert_id)
-
-        # Multiply by ST scalar gate (forward unchanged, backward trains router)
-        moe_flat = moe_flat * gate_selected
-
-        # Unflatten back to (B,N,d_model)
+        
+        # Allocate output
+        moe_flat = torch.empty_like(x_flat)
+        
+        # Apply MoE per graph 
+        N = seq_len
+        for b in range(batch_size):
+            eid = int(expert_id[b].item())
+            start, end = b * N, (b + 1) * N
+        
+            # Nodes for graph b
+            x_b = x_flat[start:end]
+        
+            # Edges for graph b (offset slicing)
+            mask = (
+                (edge_index[0] >= start) & (edge_index[0] < end) &
+                (edge_index[1] >= start) & (edge_index[1] < end)
+            )
+            ei_b = edge_index[:, mask] - start
+            w_b  = weights[mask]
+        
+            out_b = self.list_of_experts(x_b, ei_b, w_b, expert_idx=eid)
+        
+            # Switch-style prob weighting (router gets useful signal)
+            out_b = out_b * p_sel[b]
+        
+            moe_flat[start:end] = out_b
+        
         moe_out = moe_flat.view(batch_size, seq_len, self.d_model)
 
         # Dropout + scaled residual + LN
         moe_out = self.dropout(moe_out)
         final_out = self.LayerNorm_moe(att_normalized + self.moe_res_scale * moe_out)
 
-        # Aux losses
-        entropy = -(router_probs * (router_probs + eps).log()).sum()    # ecnourages expert diversity
-        z_loss = torch.logsumexp(router_logits, dim=-1).pow(2)          # discourages big logits
-        moe_aux_loss = (-entropy) * self.router_entropy_weight + z_loss * self.router_z_loss_weight
+        ## Aux losses
+        E = router_probs.size(-1)
+
+        # fraction of graphs routed to each expert (from hard assignments)
+        f = F.one_hot(expert_id, num_classes=E).float().mean(dim=0)     # ✅ (E,)
+        
+        # mean probability mass per expert
+        p = router_probs.mean(dim=0)                                   # ✅ (E,)
+        
+        # Switch load balancing loss
+        lb_loss = (E * (p * f).sum())                                  # ✅ NEW (scalar)
+        
+        # Final loss computation
+        z_loss = torch.logsumexp(router_logits, dim=-1).pow(2).mean()
+        moe_aux_loss = lb_loss * self.router_entropy_weight + z_loss * self.router_z_loss_weight
+
 
         if return_moe_aux:
             return final_out, moe_aux_loss, expert_id

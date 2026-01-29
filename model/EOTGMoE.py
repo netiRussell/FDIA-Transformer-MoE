@@ -212,7 +212,8 @@ class EOTGMoE(nn.Module):
             if self.training:
                 x, aux, expert_id = layer(x, edge_index, weights, padding_mask=None, return_moe_aux=True)
                 self.moe_aux_loss = self.moe_aux_loss + aux
-                self.moe_expert_counts[expert_id] += 1
+                ones = torch.ones_like(expert_id, dtype=self.moe_expert_counts.dtype)
+                self.moe_expert_counts.scatter_add_(0, expert_id, ones)
             else:
                 x = layer(x, edge_index, weights, padding_mask=None, return_moe_aux=False)
     
