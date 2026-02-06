@@ -9,12 +9,21 @@ from concurrent.futures import ProcessPoolExecutor
 import itertools
 
 config = {
+       'num_nodes': 300,
        'init_dataset_path': "../init_datasetIEEE300",
        'final_dataset_path': "../final_datasetIEEE300",
-       'net_template': pn.case300(), # ! Change seperately in the worker function
        
        'generate_S': False,
        }
+
+if config["num_nodes"] == 14:
+    config['net_template'] = pn.case14()
+elif config["num_nodes"] == 118:
+    config['net_template'] = pn.case118()
+elif config["num_nodes"] == 300:
+    config['net_template'] = pn.case300()
+else:
+    raise IndexError("Incorrect config['num_nodes'] provided")
 
 """
 Each transmission line or branch connects two buses:
@@ -189,7 +198,15 @@ def generate(net, S_t, G, nodelist, originals):
 
 def worker(t, G, nodelist):
     # each worker builds its own IEEE-x net
-    net  = pn.case300()
+    net = None
+    if config["num_nodes"] == 14:
+        net = pn.case14()
+    elif config["num_nodes"] == 118:
+        net = pn.case118()
+    elif config["num_nodes"] == 300:
+        net = pn.case300()
+    else:
+        raise IndexError("Incorrect config['num_nodes'] provided")
     
     # Copy generator, active and reactive powers to reuse them later
     originals = {

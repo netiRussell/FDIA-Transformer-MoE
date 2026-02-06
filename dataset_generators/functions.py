@@ -22,6 +22,7 @@ try:
     from model.EOTGMoE import EOTGMoE
 except ImportError:
     print("[WARNING] Models were not imported. Source: functions.py")
+    import traceback; traceback.print_exc()
     GNNArma = None
     GNNArmaTransformer = None
     CGCN = None
@@ -299,16 +300,16 @@ def preparePyGDataset(config, FDIADataset):
     """
     
     # Definition of the lists containing all indices
-    all_indices = list(range(1, 100001))
+    all_indices = list(range(1, 34561))
 
     # Get training indices
-    train_indices = all_indices[1:70001]
+    train_indices = all_indices[1:23041]
 
     # Get validation indices
-    val_indices = all_indices[70001:85001]
+    val_indices = all_indices[23041:28801]
     
     # Get test indices
-    test_indices = all_indices[85001:100001]
+    test_indices = all_indices[28801:34561]
 
     # Mix attacks and normal indices within the subsets
     # [NOTE] Test is not shuffled for easier debugging
@@ -557,6 +558,7 @@ def define_modelLSTM(hyperparams, config):
 def define_modelEOTGMoE(hyperparams, config):
     if hyperparams == None:
         model = EOTGMoE(
+            MoE_type = config["eotgmoe_specific"]["MoE_type"],
             G=config["eotgmoe_specific"]["G"],
             in_channels=config["in_channels"], 
             d_model=config["eotgmoe_specific"]["d_model"],

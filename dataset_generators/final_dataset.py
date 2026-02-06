@@ -32,7 +32,7 @@ torch.set_printoptions(sci_mode=False)
 
 # Global Config
 dataset_config = {
-    "num_nodes": 118,
+    "num_nodes": 300,
     "normal_scaling": False,
     "standardize_data": True,
     "show_tsne": True,
@@ -40,20 +40,26 @@ dataset_config = {
 
 # Automatically adjust global config
 if dataset_config["num_nodes"] == 14:
-    dataset_config["max_timesteps"] = 132476+1
-    dataset_config["tau_outliner"] = 0.49
+    dataset_config["max_timesteps"] = 44636+1
+    dataset_config["tau_outliner"] = 0.8
+    dataset_config["r_min"] = 2
+    dataset_config["r_max"] = 3
     dataset_config["net_template"] = pn.case14()
     dataset_config["init_dataset_path"] = "../init_datasetIEEE14"
     dataset_config["final_dataset_path"] = "../final_datasetIEEE14"
 elif dataset_config["num_nodes"] == 118:
-    dataset_config["max_timesteps"] = 132476+1
-    dataset_config["tau_outliner"] = 3.43
+    dataset_config["max_timesteps"] = 44636+1
+    dataset_config["tau_outliner"] = 3.5
+    dataset_config["r_min"] = 3
+    dataset_config["r_max"] = 4
     dataset_config["net_template"] = pn.case118()
     dataset_config["init_dataset_path"] = "../init_datasetIEEE118"
-    dataset_config["final_dataset_path"] = "../final_datasetNEWIEEE118"
+    dataset_config["final_dataset_path"] = "../final_datasetIEEE118"
 elif dataset_config["num_nodes"] == 300:
-    dataset_config["max_timesteps"] = 132471+1 # 5 samples didn't converge in the init_dataset.py file
-    dataset_config["tau_outliner"] = 14.6
+    dataset_config["max_timesteps"] = 44635+1 # 1 sample didn't converge in the init_dataset.py file
+    dataset_config["tau_outliner"] = 7
+    dataset_config["r_min"] = 6
+    dataset_config["r_max"] = 8
     dataset_config["net_template"] = pn.case300()
     dataset_config["init_dataset_path"] = "../init_datasetIEEE300"
     dataset_config["final_dataset_path"] = "../final_datasetIEEE300"
@@ -109,8 +115,8 @@ ETA = 0.001           # learning rate for optimizer
 EPOCHS = 1000         # number of attack optimization epochs
 TAU_FREQ = 1.0        # attack frequency threshold
 TAU_LOSS = 0.1        # attack quality (loss) threshold
-R_MIN = 3             # minimum attack radius for 2:IEEE14, 3:IEEE118, 6:IEEE300
-R_MAX = 4             # maximum attack radius for 3:IEEE14, 4:IEEE118, 8:IEEE300
+R_MIN = dataset_config["r_min"]  # minimum attack radius for 2:IEEE14, 3:IEEE118, 6:IEEE300
+R_MAX = dataset_config["r_max"]  # maximum attack radius for 3:IEEE14, 4:IEEE118, 8:IEEE300
 SENSOR_SIGMA = 0.01   # match the sigma used in the init_dataset
 TAU_OUTLINER = dataset_config["tau_outliner"]
 MAX_REL_CHANGE = 0.10 # 10% max relative change on |ΔP|,|ΔQ| for all FDIAs
@@ -652,52 +658,29 @@ def generate_honest(t):
 # # # # # # # # # # # #
 # ---- Main code ---- #
 # # # # # # # # # # # #
-"""
-The data(100'000 samples) is splt into:
-    Training: 70% = 70'000 (0->70'000)
-        - 28000 healthy (40%)
-        - 10500 Ao
-        - 10500 Ar
-        - 10500 As
-        - 10500 Ad
-        
-    Validation: 15% = 15'000 (70'001->85'000)
-        - 7000 healthy (~47%)
-        - 2000 Ao
-        - 2000 Ar
-        - 2000 As
-        - 2000 Ad
-    
-    Test: 15% = 15'000 (85'001->100'000)
-        - 7000 healthy (~47%)
-        - 2000 Ao
-        - 2000 Ar
-        - 2000 As
-        - 2000 Ad
-"""
 
 """
-The data(100'000 samples) is splt into:
-    Training: 70% = 70'000 (0->70'000)
-        - 35000 healthy (50%)
-        - 17500 Ao      (25%)
+The data(44635 samples) is splt into:
+    Training: ~67% = 23'040 (0->23'040)
+        - 11'520 healthy (50%)
+        - 5'760 Ao      (25%)
         - 0 Ar
         - 0 As
-        - 17500 Ad      (25%)
+        - 5'760 Ad      (25%)
         
-    Validation: 15% = 15'000 (70'001->85'000)
-        - 7500 healthy (50%)
-        - 3750 Ao      (25%)
+    Validation: ~17% = 5'760 (23'041->28'800)
+        - 2'880 healthy (50%)
+        - 1'440 Ao      (25%)
         - 0 Ar
         - 0 As
-        - 3750 Ad      (25%)
+        - 1'440 Ad      (25%)
     
-    Test: 15% = 15'000 (85'001->100'000)
-        - 7500 healthy (50%)
-        - 1875 Ao      (12.5%)
-        - 1875 Ar      (12.5%)
-        - 1875 As      (12.5%)
-        - 1875 Ad      (12.5%)
+    Test: ~17% = 5'760 (28'801->34'560)
+        - 2'880 healthy (50%)
+        - 720 Ao        (12.5%)
+        - 720 Ar        (12.5%)
+        - 720 As        (12.5%)
+        - 720 Ad        (12.5%)
 """
 
 if __name__ == '__main__':
@@ -707,14 +690,14 @@ if __name__ == '__main__':
     
     # ! ---- Training set ---- !
     # -- Generate honest samples (not-attacked) --
-    for t in range(1, 35001):
+    for t in range(1, 11521):
       print(f"\nNot-attacked, Current cycle: #{t}")
       generate_honest(t)  
       
     # -- Get per-bus mean and covariance for (P,Q) --
     # Collect healthy files
     Z_files = []
-    for i in range(1, 35001):
+    for i in range(1, 11521):
         fn = f"{dataset_config['final_dataset_path']}/X_{i}.npy"
         if not os.path.exists(fn):
             raise RuntimeError(f"{fn} missing")
@@ -751,52 +734,58 @@ if __name__ == '__main__':
     
     print("\nPer-bus covarience and mean have been computed. Starting the Ao generation...")
     
+    """
+    Generate Ao first since some samples do not converge and should not be wasted.
+    This way, the program ensures that the maximum amount of timesteps are left for the other attacks and there is
+    a low risk running out of the samples.
+    
+    Generation order: healthy -> Ao -> Ad -> In test: As -> Ar
+    """
     # -- Generate Ao (Train) --    
-    generate_Ao(35001, 52501, mu, cov_inv) 
+    generate_Ao(11521, 17281, mu, cov_inv) 
     
     # -- Generate Ao (Validation) --
-    generate_Ao(77501, 81251, mu, cov_inv)  
+    generate_Ao(25921, 27361, mu, cov_inv)  
     
     # -- Generate Ao (Test)--
-    generate_Ao(92501, 94376, mu, cov_inv)
+    generate_Ao(31681, 32401, mu, cov_inv)
 
     # -- Generate Ad --
-    for t in range(52501, 70001):
+    for t in range(17281, 23041):
       print(f"\n: Current cycle: #{t}")
       generate_Ad(t, mu, cov_sam)
     
     
     # ! ---- Validation set ---- !
-    
     # -- Generate honest samples (not-attacked) --
-    for t in range(70001, 77501):
+    for t in range(23041, 25921):
       print(f"\nNot-attacked, Current cycle: #{t}")
       generate_honest(t)
 
     # -- Generate Ad --
-    for t in range(81251, 85001):
+    for t in range(27361, 28801):
       print(f"\n: Current cycle: #{t}")
       generate_Ad(t, mu, cov_sam)    
     
     # ! ---- Test set ---- !
     # -- Generate honest samples (not-attacked) --
-    for t in range(85001, 92501):
+    for t in range(28801, 31681):
       print(f"\nNot-attacked, Current cycle: #{t}")
       generate_honest(t)
     
     # -- Generate Ad --
-    for t in range(94376, 98126):
+    for t in range(32401, 33121):
       print(f"\n: Current cycle: #{t}")
       generate_Ad(t, mu, cov_sam)
 
     # -- Generate As -- 
-    for t in range(98126, 98001):
+    for t in range(33121, 33841):
       print(f"\nCurrent cycle: #{t}")
       generate_As(t)
     
     # -- Generate Ar --
     tau = 4
-    for t in range(98001, 100001):
+    for t in range(33841, 34561):
       print(f"\nCurrent cycle: #{t}")
       generate_Ar(tau, t)
     
@@ -808,7 +797,7 @@ if __name__ == '__main__':
         Z_list = []
         
         # Healthy samples only
-        for i in range(1, 35001):
+        for i in range(1, 11521):
             file_path = os.path.join(root, f"X_{i}.npy")
             if os.path.exists(file_path):  # check if file exists
                 Z_list.append(file_path)
@@ -841,7 +830,7 @@ if __name__ == '__main__':
             np.save(os.path.join(root, base), arr)
     
     # T-SNE
-    all_ids = list([i for i in range(1, 100001)])
+    all_ids = list([i for i in range(1, dataset_config["max_timesteps"])])
     all_files = [os.path.join(root, f"X_{idx}.npy") for idx in all_ids]
     if( dataset_config['show_tsne'] ):
         tsne(all_files, dataset_config["num_nodes"], "t-SNE Projection (post)")
