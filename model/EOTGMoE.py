@@ -1,10 +1,11 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-import math
 from torch_geometric.nn import ARMAConv, ChebConv
-from torch_geometric.utils import to_dense_batch
-from .encoder_only_transformer import TransformerEncoderGMoE, compute_rw_diffusion_bias_from_nx, ProjectionWithLapPE
+from .encoder_only_transformer_components import compute_rw_diffusion_bias_from_nx, ProjectionWithLapPE
+from .encoder_only_transformer_hard import TransformerEncoderGMoEHard
+from .encoder_only_transformer_soft import TransformerEncoderGMoESoft
+
     
 
 class CGCN(nn.Module):
@@ -122,7 +123,7 @@ class EOTGMoE(nn.Module):
     # TODO: try applying an MLP to att_normalized before passing the updated features to the experts
     # TODO: try the expert can start with the initial features + learnable scaler * computed so far features
     # TODO: try node identity embeddings in the ProjectionWithLapPE class
-    def __init__(self, G, in_channels, d_model, d_router, num_head, dropout=0.1, 
+    def __init__(self, MoE_type, G, in_channels, d_model, d_router, num_head, dropout=0.1, 
                  bias=True, num_nodes=118, numEOTGMoE_layers=1, leakyRelu_rate=0.1, 
                  CGCN_config=None, ARMAConv_config=None, router_entropy_weight=0.0,
                  router_z_loss_weight=0.0, router_temperature=1.0):
@@ -154,7 +155,19 @@ class EOTGMoE(nn.Module):
         
         ## The main model (Dynamic definition) 
         self.layers = nn.ModuleList([
-            TransformerEncoderGMoE(
+            TransformerEncoderGMoEHard(
+                d_model=d_model,
+                d_router=d_router,
+                num_head=num_head,
+                dropout=dropout,
+                list_of_experts=self.list_of_experts,
+                diffusion_bias=diffusion_bias,
+                router_entropy_weight=router_entropy_weight,
+                router_z_loss_weight=router_z_loss_weight,
+                router_temperature=router_temperature
+            ) for _ in range(self.numEOTGMoE_layers)
+        ]) if MoE_type == "hard" else nn.ModuleList([
+            TransformerEncoderGMoESoft(
                 d_model=d_model,
                 d_router=d_router,
                 num_head=num_head,

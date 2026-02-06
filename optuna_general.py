@@ -30,7 +30,7 @@ if __name__ == '__main__':
     
     # -- Define the params and hyperparams for training --
     config = {
-                  "dataset_root": "./final_datasetIEEE118",
+                  "dataset_root": "./final_datasetNEWIEEE118",
                   "accumulated_batch_size": 256,
                   "in_channels": 2,
                   "early_stop_patience": 15,
@@ -55,7 +55,7 @@ if __name__ == '__main__':
                       #4 = MLP
                       #5 = LSTM
                       
-                  "optuna_study_name": "studyARMAConv_01_28_26",
+                  "optuna_study_name": "studyCGCN_02_02_26",
     
                   
                   "cgcn_specific": {

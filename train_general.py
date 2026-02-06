@@ -47,7 +47,7 @@ if __name__ == '__main__':
         
     # -- Define the params and hyperparams for training --
     config = {
-                  "dataset_root": "./final_datasetIEEE118",
+                  "dataset_root": "./final_datasetNEWIEEE118",
                   "accumulated_batch_size": 256, # this is when the backpropagation takes place
                   "in_channels": 2,
                   "early_stop_patience": 15,
@@ -173,6 +173,7 @@ if __name__ == '__main__':
                           },
                         
                       "pos_weight": 6,
+                      "MoE_type": "soft",
                       "router_entropy_weight": 5e-3,   # encourages using multiple experts (prevents collapse)
                       "router_z_loss_weight": 5e-4,    # stabilizes router logits (Switch-style z-loss)
                       "router_temperature": 1.0,       # >1 softer, <1 sharper routing
@@ -255,6 +256,10 @@ if __name__ == '__main__':
     
     elif( config["model_selected"] == 6 ):
         print("EOT-GMoE selected for the training")
+        if config["eotgmoe_specific"]["MoE_type"] == "hard":
+            print("MoE type: hard")
+        else: 
+            print("MoE type: soft")
         
         if config["num_nodes"] == 14:
             net = pn.case14()
@@ -352,7 +357,10 @@ if __name__ == '__main__':
     elif( config["model_selected"] == 5 ):
         checkpoint_name = "LSTM"
     elif( config["model_selected"] == 6 ):
-        checkpoint_name = "EOTGMoE"
+        if config["eotgmoe_specific"]["MoE_type"] == "hard":
+            checkpoint_name = "EOTGMoE_hard"
+        else: 
+            checkpoint_name = "EOTGMoE_soft"
     else:
         raise IndexError("Incorrect model ID selected")
     
