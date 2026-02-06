@@ -1,6 +1,5 @@
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 from torch_geometric.nn import ARMAConv, ChebConv
 from .encoder_only_transformer_components import compute_rw_diffusion_bias_from_nx, ProjectionWithLapPE
 from .encoder_only_transformer_hard import TransformerEncoderGMoEHard
@@ -13,12 +12,8 @@ class CGCN(nn.Module):
       Chebushev GCN model from "Cyberattack_Detection_in_Large-Scale_Smart_Grids_using_Chebyshev_Graph_Convolutional_Networks"
     """
     def __init__(self, num_CGCN_layers, d_model, hidden_channels, 
-                 Ks, dropout=0.1, num_nodes=300 ):
+                 Ks, dropout=0.1, leakyRelu_rate=0.1 ):
         super(CGCN, self).__init__()
-        
-        # Local parameter
-        self.num_nodes = num_nodes
-     
         
         # Chebuchev Conv layers (Dynamic definition)
         self.chebConvs = nn.ModuleList()
@@ -39,8 +34,8 @@ class CGCN(nn.Module):
         for index in range(num_CGCN_layers):
             self.dropouts.append( nn.Dropout(dropout) )
         
-        
-        self.classifier  = nn.Linear(d_model, 1) # Transforms each node's into a single feature node
+        # Activation functions
+        self.leakyRelu = nn.LeakyReLU(leakyRelu_rate)
 
     def forward(self, x, edge_index, weights): 
         # Dynamically go over each ChebConv with layerNorm added after every 2nd chebConv
@@ -50,7 +45,7 @@ class CGCN(nn.Module):
             if (idx+1) % 2 == 0:
                 x = self.layerNorms[idx//2](x) # every 2nd iteration has this layer
             
-            x = F.relu(x)
+            x = self.leakyRelu(x)
             x = self.dropouts[idx](x)
             
             if not torch.isfinite(x).all():
@@ -125,8 +120,8 @@ class EOTGMoE(nn.Module):
     # TODO: try node identity embeddings in the ProjectionWithLapPE class
     def __init__(self, MoE_type, G, in_channels, d_model, d_router, num_head, dropout=0.1, 
                  bias=True, num_nodes=118, numEOTGMoE_layers=1, leakyRelu_rate=0.1, 
-                 CGCN_config=None, ARMAConv_config=None, router_entropy_weight=0.0,
-                 router_z_loss_weight=0.0, router_temperature=1.0):
+                 CGCN_config=None, ARMAConv_config=None, pretrained_MoE_config={"apply": False}, 
+                 router_entropy_weight=0.0, router_z_loss_weight=0.0, router_temperature=1.0):
         super().__init__()
         
         ## Properties
@@ -135,21 +130,44 @@ class EOTGMoE(nn.Module):
         
         ## Embeddings inside the model
         self.LapPE = ProjectionWithLapPE( in_channels, d_model, dropout=dropout, 
-                                         num_nodes=num_nodes, G=G, batch_size=1 )
+                                         num_nodes=num_nodes, G=G, batch_size=4 )
 
         ## Precompute diffusion bias once
         diffusion_bias = compute_rw_diffusion_bias_from_nx( G, num_nodes=num_nodes )
         
         ## Define experts
-        # CGCN
-        assert CGCN_config is not None, "Provide the CGCN config"
-        expert1 = CGCN(CGCN_config["num_CGCN_layers"], d_model, CGCN_config["hidden_channels"], 
-                       CGCN_config["Ks"], dropout, num_nodes)
-        # GNN ARMA / ARMAConv
-        assert ARMAConv_config is not None, "Provide the ARMAConv config"
-        expert2 = GNNArma(ARMAConv_config["num_ARMA_layers"], ARMAConv_config["hidden_channels"], 
-                          d_model, ARMAConv_config["num_stacks"], ARMAConv_config["num_layers"], 
-                          dropout, leakyRelu_rate)
+        if(pretrained_MoE_config["apply"] == True):
+            # [WARNING] - The pre-trained models must have the same dimensions for every parameter as
+            # the experts used in EOTGMoE
+            print("Using pre-trained experts")
+            
+            # CGCN
+            expert1 = CGCN(CGCN_config["num_CGCN_layers"], d_model, CGCN_config["hidden_channels"], 
+                           CGCN_config["Ks"], dropout, leakyRelu_rate)
+            checkpoint = torch.load(f"./saved_grads/{pretrained_MoE_config['CGCN_checkpoint_name']}.tar", weights_only=False)
+            load_status = expert1.load_state_dict(checkpoint['model_state_dict'], strict=False) # Classifier is not used in MoE ARMAConv and CGCN.
+            if( load_status.missing_params ):
+                raise RuntimeError("Missing parameters in the provided CGCN pre-trained set of weights")
+            
+            # GNN ARMA / ARMAConv
+            expert2 = GNNArma(ARMAConv_config["num_ARMA_layers"], ARMAConv_config["hidden_channels"], 
+                              d_model, ARMAConv_config["num_stacks"], ARMAConv_config["num_layers"], 
+                              dropout, leakyRelu_rate)
+            checkpoint = torch.load(f"./saved_grads/{pretrained_MoE_config['ARMAConv_checkpoint_name']}.tar", weights_only=False)
+            load_status = expert2.load_state_dict(checkpoint['model_state_dict'], strict=False) # Classifier is not used in MoE ARMAConv and CGCN.
+            if( load_status.missing_params ):
+                raise RuntimeError("Missing parameters in the provided ARMAConv pre-trained set of weights")
+            
+        else:
+            # CGCN
+            assert CGCN_config is not None, "Provide the CGCN config"
+            expert1 = CGCN(CGCN_config["num_CGCN_layers"], d_model, CGCN_config["hidden_channels"], 
+                           CGCN_config["Ks"], dropout, leakyRelu_rate)
+            # GNN ARMA / ARMAConv
+            assert ARMAConv_config is not None, "Provide the ARMAConv config"
+            expert2 = GNNArma(ARMAConv_config["num_ARMA_layers"], ARMAConv_config["hidden_channels"], 
+                              d_model, ARMAConv_config["num_stacks"], ARMAConv_config["num_layers"], 
+                              dropout, leakyRelu_rate)
         
         self.list_of_experts = Experts([expert1, expert2])
         

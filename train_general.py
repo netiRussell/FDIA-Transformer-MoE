@@ -171,6 +171,12 @@ if __name__ == '__main__':
                           "num_stacks": 3,  # K
                           "num_layers": 2,    
                           },
+                      
+                      "pretrained_MoE_config": {
+                          "apply": False,
+                          "CGCN_checkpoint_name": "", # don't include .tar extensions
+                          "ARMAConv_checkpoint_name": "", # don't include .tar extensions
+                          },
                         
                       "pos_weight": 6,
                       "MoE_type": "soft",

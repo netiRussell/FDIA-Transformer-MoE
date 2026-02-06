@@ -57,7 +57,7 @@ elif dataset_config["num_nodes"] == 118:
     dataset_config["final_dataset_path"] = "../final_datasetIEEE118"
 elif dataset_config["num_nodes"] == 300:
     dataset_config["max_timesteps"] = 44635+1 # 1 sample didn't converge in the init_dataset.py file
-    dataset_config["tau_outliner"] = 7
+    dataset_config["tau_outliner"] = 9.5
     dataset_config["r_min"] = 6
     dataset_config["r_max"] = 8
     dataset_config["net_template"] = pn.case300()

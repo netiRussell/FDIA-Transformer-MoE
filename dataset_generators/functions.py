@@ -571,6 +571,7 @@ def define_modelEOTGMoE(hyperparams, config):
             leakyRelu_rate=config["eotgmoe_specific"]["leakyRelu_rate"], 
             CGCN_config=config["eotgmoe_specific"]["CGCN_config"], 
             ARMAConv_config=config["eotgmoe_specific"]["ARMAConv_config"],
+            pretrained_MoE_config=config["eotgmoe_specific"]["pretrained_MoE_config"],
             
             router_entropy_weight=config["eotgmoe_specific"]["router_entropy_weight"],
             router_z_loss_weight=config["eotgmoe_specific"]["router_z_loss_weight"],
