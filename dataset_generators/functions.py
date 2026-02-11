@@ -426,7 +426,7 @@ def define_modelCGCN(hyperparams, config):
         model = CGCN(
             in_channels=config["in_channels"],
             num_CGCN_layers=hyperparams["num_CGCN_layers"],
-            u=hyperparams["u"],
+            u=hyperparams["hidden_channels"],
             Ks=hyperparams["Ks"],
             dropout=hyperparams["dropout"],
             num_nodes = config["num_nodes"],
@@ -602,7 +602,18 @@ def define_modelEOTGMoE_ARMAConv(hyperparams, config):
         )
         
     else:
-        sys.exit("Not implemented just yet...")
+        model = GNNArma_expert(
+            G=config["eotgmoe_specific"]["G"],
+            in_channels=config["in_channels"], 
+            num_nodes=config["num_nodes"],
+            num_ARMA_layers=hyperparams["num_ARMA_layers"],
+            hidden_channels=hyperparams["hidden_channels"],
+            d_model=config["eotgmoe_specific"]["d_model"], 
+            num_stacks=hyperparams["num_stacks"], 
+            num_layers=hyperparams["num_layers"], 
+            dropout=config["eotgmoe_specific"]["dropout"], 
+            leakyRelu_rate=config["eotgmoe_specific"]["leakyRelu_rate"],
+        )
     
     return model
 
@@ -620,7 +631,17 @@ def define_modelEOTGMoE_CGCN(hyperparams, config):
             leakyRelu_rate=config["eotgmoe_specific"]["leakyRelu_rate"] 
         )
     else:
-        sys.exit("Not implemented just yet...")
+        model = CGCN_expert(
+            G=config["eotgmoe_specific"]["G"],
+            in_channels=config["in_channels"], 
+            num_nodes=config["num_nodes"],
+            num_CGCN_layers=hyperparams["num_CGCN_layers"], 
+            d_model=config["eotgmoe_specific"]["d_model"], 
+            hidden_channels=hyperparams["hidden_channels"], 
+            Ks=hyperparams["Ks"], 
+            dropout=config["eotgmoe_specific"]["dropout"], 
+            leakyRelu_rate=config["eotgmoe_specific"]["leakyRelu_rate"] 
+        )
     
     return model
 

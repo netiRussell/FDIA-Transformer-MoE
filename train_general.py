@@ -60,7 +60,7 @@ if __name__ == '__main__':
                   "batch_size": 4, # how many samples to load in per grads calculations
                   "n_lrWarmup_steps": 500, # 1 batch = 1 step
                   
-                  "model_selected": 6,
+                  "model_selected": 1,
                       #0 = CGCN
                       #1 = ARMAConv
                       #2 = ARMA-Transformer (ACEOT)
