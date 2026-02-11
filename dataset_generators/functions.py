@@ -20,6 +20,8 @@ try:
     from model.MLP import MLP
     from model.LSTM import LSTM
     from model.EOTGMoE import EOTGMoE
+    from model.CGCN_expert import CGCN_expert
+    from model.ARMA_expert import GNNArma_expert
 except ImportError:
     print("[WARNING] Models were not imported. Source: functions.py")
     import traceback; traceback.print_exc()
@@ -30,6 +32,8 @@ except ImportError:
     MLP = None
     LSTM = None
     EOTGMoE = None
+    CGCN_expert = None
+    GNNArma_expert = None
 
 
 # TODO: To be deleted
@@ -576,6 +580,44 @@ def define_modelEOTGMoE(hyperparams, config):
             router_entropy_weight=config["eotgmoe_specific"]["router_entropy_weight"],
             router_z_loss_weight=config["eotgmoe_specific"]["router_z_loss_weight"],
             router_temperature=config["eotgmoe_specific"]["router_temperature"],
+        )
+    else:
+        sys.exit("Not implemented just yet...")
+    
+    return model
+
+def define_modelEOTGMoE_ARMAConv(hyperparams, config):
+    if hyperparams == None:
+        model = GNNArma_expert(
+            G=config["eotgmoe_specific"]["G"],
+            in_channels=config["in_channels"], 
+            num_nodes=config["num_nodes"],
+            num_ARMA_layers=config["eotgmoe_specific"]["ARMAConv_config"]["num_ARMA_layers"],
+            hidden_channels=config["eotgmoe_specific"]["ARMAConv_config"]["hidden_channels"],
+            d_model=config["eotgmoe_specific"]["d_model"], 
+            num_stacks=config["eotgmoe_specific"]["ARMAConv_config"]["num_stacks"], 
+            num_layers=config["eotgmoe_specific"]["ARMAConv_config"]["num_layers"], 
+            dropout=config["eotgmoe_specific"]["dropout"], 
+            leakyRelu_rate=config["eotgmoe_specific"]["leakyRelu_rate"],
+        )
+        
+    else:
+        sys.exit("Not implemented just yet...")
+    
+    return model
+
+def define_modelEOTGMoE_CGCN(hyperparams, config):
+    if hyperparams == None:
+        model = CGCN_expert(
+            G=config["eotgmoe_specific"]["G"],
+            in_channels=config["in_channels"], 
+            num_nodes=config["num_nodes"],
+            num_CGCN_layers=config["eotgmoe_specific"]["CGCN_config"]["num_CGCN_layers"], 
+            d_model=config["eotgmoe_specific"]["d_model"], 
+            hidden_channels=config["eotgmoe_specific"]["CGCN_config"]["hidden_channels"], 
+            Ks=config["eotgmoe_specific"]["CGCN_config"]["Ks"], 
+            dropout=config["eotgmoe_specific"]["dropout"], 
+            leakyRelu_rate=config["eotgmoe_specific"]["leakyRelu_rate"] 
         )
     else:
         sys.exit("Not implemented just yet...")

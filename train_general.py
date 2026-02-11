@@ -19,7 +19,7 @@ from torch.optim.lr_scheduler import LambdaLR, CosineAnnealingLR, SequentialLR
 
 from dataset import FDIADataset
 from dataset_generators.functions import save_checkpoint, preparePyGDataset, selectDevice
-from dataset_generators.functions import define_modelCGCN, define_modelARMA, define_modelTransformer, define_modelCNN, define_modelMLP, define_modelLSTM, define_modelEOTGMoE
+from dataset_generators.functions import define_modelCGCN, define_modelARMA, define_modelTransformer, define_modelCNN, define_modelMLP, define_modelLSTM, define_modelEOTGMoE, define_modelEOTGMoE_ARMAConv, define_modelEOTGMoE_CGCN
 from dataset_generators.functions import train_epoch, validate
 
 # TODO: delete at the final stage
@@ -47,7 +47,7 @@ if __name__ == '__main__':
         
     # -- Define the params and hyperparams for training --
     config = {
-                  "dataset_root": "./final_datasetNEWIEEE118",
+                  "dataset_root": "./final_datasetIEEE118",
                   "accumulated_batch_size": 256, # this is when the backpropagation takes place
                   "in_channels": 2,
                   "early_stop_patience": 15,
@@ -68,6 +68,8 @@ if __name__ == '__main__':
                       #4 = MLP
                       #5 = LSTM
                       #6 = EOT-GMoE
+                      #7 = EOT-GMoE ARMAConv
+                      #8 = EOT-GMoE CGCN
                   
                   "cgcn_specific": {
                       "lr": 1e-2, 
@@ -173,9 +175,9 @@ if __name__ == '__main__':
                           },
                       
                       "pretrained_MoE_config": {
-                          "apply": False,
-                          "CGCN_checkpoint_name": "", # don't include .tar extensions
-                          "ARMAConv_checkpoint_name": "", # don't include .tar extensions
+                          "apply": True,
+                          "CGCN_checkpoint_name": "CGCN_expert2026_02_10", # don't include .tar extensions
+                          "ARMAConv_checkpoint_name": "ARMAConv_expert2026_02_10", # don't include .tar extensions
                           },
                         
                       "pos_weight": 6,
@@ -283,6 +285,46 @@ if __name__ == '__main__':
         weight_decay = config["eotgmoe_specific"]["weight_decay"]
         pos_weight = config["eotgmoe_specific"]["pos_weight"]
         n_lrWarmup_steps = config["eotgmoe_specific"]["n_lrWarmup_steps"]
+    
+    elif( config["model_selected"] == 7 ):
+        print("EOT-GMoE ARMAConv selected for the training")
+        
+        if config["num_nodes"] == 14:
+            net = pn.case14()
+        elif config["num_nodes"] == 118:
+            net = pn.case118()
+        elif config["num_nodes"] == 300:
+            net = pn.case300()
+        else:
+            raise IndexError("Incorrect config['num_nodes'] provided")
+    
+        config["eotgmoe_specific"]["G"] = pptop.create_nxgraph(net, respect_switches=False, include_impedances=False)
+        
+        model = define_modelEOTGMoE_ARMAConv(None, config).to(device)
+        lr = config["eotgmoe_specific"]["lr"]
+        weight_decay = config["eotgmoe_specific"]["weight_decay"]
+        pos_weight = config["eotgmoe_specific"]["pos_weight"]
+        n_lrWarmup_steps = config["eotgmoe_specific"]["n_lrWarmup_steps"]
+    
+    elif( config["model_selected"] == 8 ):
+        print("EOT-GMoE CGCN selected for the training")
+        
+        if config["num_nodes"] == 14:
+            net = pn.case14()
+        elif config["num_nodes"] == 118:
+            net = pn.case118()
+        elif config["num_nodes"] == 300:
+            net = pn.case300()
+        else:
+            raise IndexError("Incorrect config['num_nodes'] provided")
+    
+        config["eotgmoe_specific"]["G"] = pptop.create_nxgraph(net, respect_switches=False, include_impedances=False)
+        
+        model = define_modelEOTGMoE_CGCN(None, config).to(device)
+        lr = config["eotgmoe_specific"]["lr"]
+        weight_decay = config["eotgmoe_specific"]["weight_decay"]
+        pos_weight = config["eotgmoe_specific"]["pos_weight"]
+        n_lrWarmup_steps = config["eotgmoe_specific"]["n_lrWarmup_steps"]
         
     else:
         raise IndexError("Incorrect model ID selected")
@@ -367,6 +409,10 @@ if __name__ == '__main__':
             checkpoint_name = "EOTGMoE_hard"
         else: 
             checkpoint_name = "EOTGMoE_soft"
+    elif( config["model_selected"] == 7 ):
+        checkpoint_name = "ARMAConv_expert"
+    elif( config["model_selected"] == 8 ):
+        checkpoint_name = "CGCN_expert"
     else:
         raise IndexError("Incorrect model ID selected")
     

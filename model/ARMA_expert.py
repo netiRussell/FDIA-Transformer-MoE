@@ -3,14 +3,14 @@ import torch.nn as nn
 from torch_geometric.nn import ARMAConv
 from .encoder_only_transformer_components import ProjectionWithLapPE
 
-class GNNArma(nn.Module):
+class GNNArma_expert(nn.Module):
     """
     GNN encoder using ARMA filters.
     """
     def __init__(self, G, in_channels, num_nodes,
                  num_ARMA_layers, hidden_channels, d_model, 
                  num_stacks=3, num_layers=2, dropout=0.3, leakyRelu_rate=0.1):
-        super(GNNArma, self).__init__()
+        super(GNNArma_expert, self).__init__()
         
         # Local variables
         self.num_nodes = num_nodes

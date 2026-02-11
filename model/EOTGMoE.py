@@ -145,8 +145,9 @@ class EOTGMoE(nn.Module):
             expert1 = CGCN(CGCN_config["num_CGCN_layers"], d_model, CGCN_config["hidden_channels"], 
                            CGCN_config["Ks"], dropout, leakyRelu_rate)
             checkpoint = torch.load(f"./saved_grads/{pretrained_MoE_config['CGCN_checkpoint_name']}.tar", weights_only=False)
-            load_status = expert1.load_state_dict(checkpoint['model_state_dict'], strict=False) # Classifier is not used in MoE ARMAConv and CGCN.
-            if( load_status.missing_params ):
+            missing_params, _ = expert1.load_state_dict(checkpoint['model_state_dict'], strict=False) # Classifier is not used in MoE ARMAConv and CGCN.
+            if( missing_params ):
+                print("Missing parameters: ", missing_params)
                 raise RuntimeError("Missing parameters in the provided CGCN pre-trained set of weights")
             
             # GNN ARMA / ARMAConv
@@ -154,8 +155,9 @@ class EOTGMoE(nn.Module):
                               d_model, ARMAConv_config["num_stacks"], ARMAConv_config["num_layers"], 
                               dropout, leakyRelu_rate)
             checkpoint = torch.load(f"./saved_grads/{pretrained_MoE_config['ARMAConv_checkpoint_name']}.tar", weights_only=False)
-            load_status = expert2.load_state_dict(checkpoint['model_state_dict'], strict=False) # Classifier is not used in MoE ARMAConv and CGCN.
-            if( load_status.missing_params ):
+            missing_params, _ = expert2.load_state_dict(checkpoint['model_state_dict'], strict=False) # Classifier is not used in MoE ARMAConv and CGCN.
+            if( missing_params ):
+                print("Missing parameters: ", missing_params)
                 raise RuntimeError("Missing parameters in the provided ARMAConv pre-trained set of weights")
             
         else:
