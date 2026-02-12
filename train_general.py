@@ -33,6 +33,7 @@ if __name__ == '__main__':
     gc.collect()
     
     # -- Enable reproducibility --
+    torch.backends.cudnn.benchmark = False
     torch.backends.cudnn.deterministic = True
     random.seed(123)
     torch.manual_seed(123)

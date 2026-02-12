@@ -39,8 +39,6 @@ except ImportError:
 # TODO: To be deleted
 import sys
 # Enable reproducibility
-torch.backends.cudnn.deterministic = False
-torch.backends.cudnn.benchmark = True
 random.seed(123)
 torch.manual_seed(123)
 torch.cuda.manual_seed(123)
@@ -74,7 +72,7 @@ def saveNetwork( X, target, i, location):
   np.save(f"{location}/target_{i}", target)
 
 
-def load_tobeAttacked(G, irrelevant_buses, t_load, entry_bus, radius, number_nodes, init_dataset_path):
+def load_tobeAttacked(G, irrelevant_buses, t_load, entry_bus, radius, r_min, number_nodes, init_dataset_path):
     """
     Returns node features of timestep t_load and a mask 
     filled with False values of size number_nodes
@@ -96,6 +94,9 @@ def load_tobeAttacked(G, irrelevant_buses, t_load, entry_bus, radius, number_nod
     radius : Integer
         The maximum number of hops from the entry bus to include in the BFS region.
     
+    r_min : Integer
+        The minimum number of buses that must be present in the BFS region.
+    
     number_nodes : Integer
         The number of nodes in the network
         
@@ -114,22 +115,18 @@ def load_tobeAttacked(G, irrelevant_buses, t_load, entry_bus, radius, number_nod
         List of nodes to be attacked
     """
     T_x = list()
-    patience_counter = 0
     
-    # Make sure the number of attacked buses are always >= 2 (2 for IEEE14, 3 for IEEE118, 5 for IEEE300)
-    while(len(T_x) < 3):
-        # If you can't find a suitable set of buses to be attacked
-        if patience_counter > 10:
-            print("Couldn't find a suitable set of attacked buses. Error origin: load_tobeAttacked()")
-            return None, None, None
-        
-        patience_counter += 1
-        
-        lengths = nx.single_source_shortest_path_length(G, entry_bus, cutoff=radius)
-        attacked_buses = list(lengths.keys())
+    # Get attacked buses indices
+    lengths = nx.single_source_shortest_path_length(G, entry_bus, cutoff=radius)
+    attacked_buses = list(lengths.keys())
+
+    # Filter out the 0-injection and generator buses (otherwise => easy to detect)
+    T_x = [b for b in attacked_buses if b not in irrelevant_buses]
     
-        # Filter out the 0-injection and generator buses (otherwise => easy to detect)
-        T_x = [b for b in attacked_buses if b not in irrelevant_buses]
+    # Make sure the number of attacked buses are always >= r_min (2 for IEEE14, 3 for IEEE118, 6 for IEEE300)
+    if(len(T_x) < r_min):
+        print("Couldn't find a suitable set of attacked buses. Error origin: load_tobeAttacked()")
+        return None, None, None
     
     # Create an empty mask
     mask = np.full(number_nodes, False, dtype="bool")
@@ -307,13 +304,13 @@ def preparePyGDataset(config, FDIADataset):
     all_indices = list(range(1, 34561))
 
     # Get training indices
-    train_indices = all_indices[1:23041]
+    train_indices = all_indices[0:23041]
 
     # Get validation indices
-    val_indices = all_indices[23041:28801]
+    val_indices = all_indices[23040:28801]
     
     # Get test indices
-    test_indices = all_indices[28801:34561]
+    test_indices = all_indices[28800:34561]
 
     # Mix attacks and normal indices within the subsets
     # [NOTE] Test is not shuffled for easier debugging
@@ -349,7 +346,6 @@ def preparePyGDataset(config, FDIADataset):
 
 def selectDevice():
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    torch.backends.cudnn.benchmark = True
     print(f"Device selected: {device}")
     
     return device
@@ -648,7 +644,12 @@ def define_modelEOTGMoE_CGCN(hyperparams, config):
 # -- Training & evaluation functions --
 def train_epoch(model, optimizer, epoch, train_loader, criterion, 
                 scheduler, config, device, autocast, use_amp, scaler):
+    # Turn on the training mode
     model.train()
+    
+    # Run once to enforce LR warmup
+    # Required because optimizer starts with base lr
+    scheduler.step()
 
     # derive accumulation from config
     accum_steps = max(1, config["accumulated_batch_size"] // config["batch_size"])
@@ -667,8 +668,7 @@ def train_epoch(model, optimizer, epoch, train_loader, criterion,
     for step, batch in enumerate(train_loader):
         batch = batch.to(device, non_blocking=True)
 
-        with autocast(device_type=device.type if device.type!='cpu' else 'cuda',
-                      enabled=use_amp):
+        with autocast(device_type=device.type, enabled=use_amp):
             # logits
             logits_nodes, logits_graph = model(
                 batch.x, batch.edge_index, weights=batch.edge_attr, batch=batch.batch

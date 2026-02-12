@@ -45,9 +45,9 @@ class GNNArma_expert(nn.Module):
         self.classifier = nn.Linear(d_model, 1)
 
     def forward(self, x, edge_index, weights, batch):
-        # TODO: to be deleted
-        if torch.isnan(x).any() or torch.isnan(weights).any():
-            raise RuntimeError("Found NaN in inputs")
+        # To be used for debugging only
+        #if torch.isnan(x).any() or torch.isnan(weights).any():
+        #    raise RuntimeError("Found NaN in inputs")
 
         # Get the batch size
         current_batchSize = int(batch.max().item()) + 1
@@ -75,8 +75,9 @@ class GNNArma_expert(nn.Module):
             x = self.leakyRelu(x)
             x = self.dropouts[idx](x)
             
-            if not torch.isfinite(x).all():
-                raise ValueError(f"Layer#{idx} output NaNs/Infs")
+            # To be used for debugging only
+            #if not torch.isfinite(x).all():
+            #    raise ValueError(f"Layer#{idx} output NaNs/Infs")
             
         # Reshape back to (B, N, d_model) for classifier
         x = x.view(current_batchSize, self.num_nodes, -1).contiguous()        

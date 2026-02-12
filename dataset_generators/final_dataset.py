@@ -57,7 +57,7 @@ elif dataset_config["num_nodes"] == 118:
     dataset_config["final_dataset_path"] = "../final_datasetIEEE118"
 elif dataset_config["num_nodes"] == 300:
     dataset_config["max_timesteps"] = 44635+1 # 1 sample didn't converge in the init_dataset.py file
-    dataset_config["tau_outliner"] = 9.5
+    dataset_config["tau_outliner"] = 10.5
     dataset_config["r_min"] = 6
     dataset_config["r_max"] = 8
     dataset_config["net_template"] = pn.case300()
@@ -119,7 +119,7 @@ R_MIN = dataset_config["r_min"]  # minimum attack radius for 2:IEEE14, 3:IEEE118
 R_MAX = dataset_config["r_max"]  # maximum attack radius for 3:IEEE14, 4:IEEE118, 8:IEEE300
 SENSOR_SIGMA = 0.01   # match the sigma used in the init_dataset
 TAU_OUTLINER = dataset_config["tau_outliner"]
-MAX_REL_CHANGE = 0.10 # 10% max relative change on |ΔP|,|ΔQ| for all FDIAs
+MAX_REL_CHANGE = 0.50 # 50% max relative change on |ΔP|,|ΔQ| for all FDIAs
 device = selectDevice()
 
 
@@ -200,10 +200,10 @@ def measurement_model(x_complex, Ybus, baseMVA):
     # Extract bus measurements: p_mw, q_mvar, vm_pu, va_degree
     return torch.stack([P, Q, V_mag, angle_deg], dim=1)  # (n,4)
 
-# Build attack surface via BFS on IEEE300 graph
+# Build attack surface via BFS on IEEE graph
 def bfs_attack_surface(net, entry_bus, radius):
     
-    _, _, T_x = load_tobeAttacked(dataset_config["G"], irrelevant_buses, 1, entry_bus, radius,
+    _, _, T_x = load_tobeAttacked(dataset_config["G"], irrelevant_buses, 1, entry_bus, radius, R_MIN,
                                   dataset_config["num_nodes"], dataset_config["init_dataset_path"])
     
     if( T_x is None ):
@@ -301,7 +301,7 @@ class Attacker_Ao:
         
         # Stealth hyperparams
         EPS_KEEP   = 1e-4        # RMSE threshold on non-attacked
-        BUDGET_REL = MAX_REL_CHANGE  # [NOTE] - different from tha paper where 3% cap on |Δ(P,Q)|_∞ at attacked is used
+        BUDGET_REL = 0.10  # [NOTE] - different from tha paper where 3% cap on |Δ(P,Q)|_∞ at attacked is used
         CHI2_CUT   = 11.83       # ~99.7% for df=2 (Mahalanobis gate)
 
         # Minimize loss from L = LAMBDA_Z * Lz - LAMBDA_Z * Lx
@@ -396,11 +396,11 @@ def step_Ao( attacker, z0, x_hat, net, t):
     x_hat_phasor = V * np.exp(1j * th)
     
     # Info required for an attack
-    p = np.random.randint(0, x_hat.shape[0])
-    r = np.random.randint(R_MIN, R_MAX+1)
-    T_z, T_x = bfs_attack_surface(net, p, r)
-    if( T_z is None and T_x is None):
-        return None, None, None
+    T_x = None
+    while T_x is None:
+        p = np.random.randint(0, x_hat.shape[0])
+        r = np.random.randint(R_MIN, R_MAX+1)
+        T_z, T_x = bfs_attack_surface(net, p, r)
     
     # Attack attempt
     z, loss = attacker.attack(z0, x_hat_phasor, V, th, T_z, T_x)
@@ -522,7 +522,7 @@ def generate_Ad(t_save, mu, cov_sam):
         r = np.random.randint(R_MIN, R_MAX+1)
         
         # Try to get the attacked subset
-        Z, mask, _ = load_tobeAttacked(dataset_config["G"], irrelevant_buses, t_load, p, r, 
+        Z, mask, _ = load_tobeAttacked(dataset_config["G"], irrelevant_buses, t_load, p, r, R_MIN,
                                 dataset_config["num_nodes"], dataset_config["init_dataset_path"])
 
     
@@ -563,7 +563,7 @@ def generate_As(t_save):
         t_load = returnTimeStep()
         p = np.random.randint(0, dataset_config["num_nodes"])
         r = np.random.randint(R_MIN, R_MAX+1)
-        Z, mask, _ = load_tobeAttacked(dataset_config["G"], irrelevant_buses, t_load, p, r, 
+        Z, mask, _ = load_tobeAttacked(dataset_config["G"], irrelevant_buses, t_load, p, r, R_MIN, 
                                 dataset_config["num_nodes"], dataset_config["init_dataset_path"])
         
     # - As data subset -
@@ -573,7 +573,7 @@ def generate_As(t_save):
     Z_orig = Z.copy()
 
     # Apply the scale-based attack on the marked buses
-    scales = np.random.uniform(0.9, 1.1, size=mask.sum())
+    scales = np.random.uniform(0.8, 1.2, size=mask.sum())
     Z[mask, 0] = Z[mask, 0] * scales
     Z[mask, 1] = Z[mask, 1] * scales
 
@@ -604,12 +604,12 @@ def generate_Ar(tau, t_save):
             continue
         
         # Load a node features and a mask with the buses to be attacked marked as True
-        Z, mask, _ = load_tobeAttacked(dataset_config["G"], irrelevant_buses, t_load, p, r, 
+        Z, mask, _ = load_tobeAttacked(dataset_config["G"], irrelevant_buses, t_load, p, r, R_MIN, 
                                     dataset_config["num_nodes"], dataset_config["init_dataset_path"])
         
 
         # Load data TAU steps before
-        Z_tau, _, _ = load_tobeAttacked(dataset_config["G"], irrelevant_buses, t_load-tau, p, r, 
+        Z_tau, _, _ = load_tobeAttacked(dataset_config["G"], irrelevant_buses, t_load-tau, p, r, R_MIN,
                                     dataset_config["num_nodes"], dataset_config["init_dataset_path"])
     
   

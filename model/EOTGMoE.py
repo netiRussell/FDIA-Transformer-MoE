@@ -48,8 +48,9 @@ class CGCN(nn.Module):
             x = self.leakyRelu(x)
             x = self.dropouts[idx](x)
             
-            if not torch.isfinite(x).all():
-                raise ValueError(f"Layer#{idx} output NaNs/Infs")
+            # To be used for debugging only
+            #if not torch.isfinite(x).all():
+            #    raise ValueError(f"Layer#{idx} output NaNs/Infs")
 
         return x
 
@@ -93,8 +94,9 @@ class GNNArma(nn.Module):
             x = self.leakyRelu(x)
             x = self.dropouts[idx](x)
             
-            if not torch.isfinite(x).all():
-                raise ValueError(f"Layer#{idx} output NaNs/Infs")
+            # To be used for debugging only
+            #if not torch.isfinite(x).all():
+            #    raise ValueError(f"Layer#{idx} output NaNs/Infs")
             
         return x
 
@@ -130,7 +132,7 @@ class EOTGMoE(nn.Module):
         
         ## Embeddings inside the model
         self.LapPE = ProjectionWithLapPE( in_channels, d_model, dropout=dropout, 
-                                         num_nodes=num_nodes, G=G, batch_size=4 )
+                                         num_nodes=num_nodes, G=G, batch_size=1 )
 
         ## Precompute diffusion bias once
         diffusion_bias = compute_rw_diffusion_bias_from_nx( G, num_nodes=num_nodes )
@@ -212,9 +214,9 @@ class EOTGMoE(nn.Module):
         output of attentions is passed to FFN to make a router decision and as a resid connection along with 
         weighted adjacency matrix to the chosen expert as the initial values
         """
-        # TODO: to be deleted
-        if torch.isnan(x).any() or torch.isnan(weights).any():
-            raise RuntimeError("Found NaN in inputs")
+        # To be used for debugging only
+        #if torch.isnan(x).any() or torch.isnan(weights).any():
+        #    raise RuntimeError("Found NaN in inputs")
 
         # Get the batch size
         current_batchSize = int(batch.max().item()) + 1

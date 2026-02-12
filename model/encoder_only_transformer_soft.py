@@ -83,6 +83,10 @@ class TransformerEncoderGMoESoft(nn.Module):
         ## MoE trainable router (straight-through) + small aux losses
         # Router logits from FFN output (float32 for stability) per graph
         router_logits = ffn_sublayer.mean(dim=1).float()
+        
+        num_experts = len(self.list_of_experts.experts)
+        assert router_logits.shape[-1] == num_experts, \
+            f"Router logits last dim must be num_experts={num_experts}, got {router_logits.shape}"
 
         # Temperature
         """
@@ -106,9 +110,7 @@ class TransformerEncoderGMoESoft(nn.Module):
         # Flatten (B,N,d_model) -> (B*N,d_model)
         x_flat = att_normalized.reshape(batch_size * seq_len, self.d_model)
         
-        num_experts = len(self.list_of_experts.experts)
         expert_out_sum = 0.0
-        
         for e in range(num_experts):                                  # run both experts (E=2)
             out_flat = self.list_of_experts(x_flat, edge_index, weights, expert_idx=e)
             out_e    = out_flat.reshape(batch_size, seq_len, self.d_model)

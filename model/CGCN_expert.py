@@ -47,9 +47,9 @@ class CGCN_expert(nn.Module):
         self.classifier = nn.Linear(d_model, 1)
 
     def forward(self, x, edge_index, weights, batch): 
-        # TODO: to be deleted
-        if torch.isnan(x).any() or torch.isnan(weights).any():
-            raise RuntimeError("Found NaN in inputs")
+        # To be used for debugging only
+        #if torch.isnan(x).any() or torch.isnan(weights).any():
+        #    raise RuntimeError("Found NaN in inputs")
 
         # Get the batch size
         current_batchSize = int(batch.max().item()) + 1

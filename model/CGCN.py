@@ -56,16 +56,18 @@ class CGCN(nn.Module):
             x = F.relu(x)
             x = self.dropouts[idx](x)
             
-            if not torch.isfinite(x).all():
-                raise ValueError(f"Layer#{idx} output NaNs/Infs")
+            # To be used for debugging only
+            #if not torch.isfinite(x).all():
+            #    raise ValueError(f"Layer#{idx} output NaNs/Infs")
         
         # from [total_nodes, u] → [batch_size, num_nodes, u]
         x, mask = to_dense_batch(x, batch, max_num_nodes=self.num_nodes)
         
         # Classification logits per node (Localizing an attack)
         logits_nodes = self.classifier(x).squeeze(-1)              # [batch_size, num_nodes]
-        if not torch.isfinite(logits_nodes).all():
-            raise ValueError("Classifier output NaNs/Infs")
+        # To be used for debugging only
+        #if not torch.isfinite(logits_nodes).all():
+        #    raise ValueError("Classifier output NaNs/Infs")
         
         # Classification logits per graph (Identifying an attack): max over valid nodes only (mask padded nodes)
         logits_graph = logits_nodes.masked_fill(~mask, float('-inf')).max(dim=1).values
