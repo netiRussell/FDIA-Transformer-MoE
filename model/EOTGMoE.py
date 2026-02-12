@@ -132,7 +132,7 @@ class EOTGMoE(nn.Module):
         
         ## Embeddings inside the model
         self.LapPE = ProjectionWithLapPE( in_channels, d_model, dropout=dropout, 
-                                         num_nodes=num_nodes, G=G, batch_size=1 )
+                                         num_nodes=num_nodes, G=G)
 
         ## Precompute diffusion bias once
         diffusion_bias = compute_rw_diffusion_bias_from_nx( G, num_nodes=num_nodes )

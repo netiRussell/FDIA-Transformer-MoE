@@ -107,7 +107,8 @@ class ProjectionWithLapPE(nn.Module):
 
         # Project the input to the d_model space
         x = self.projection(x) * self.scaling               # (B, N, d_model)
-        lap_pe = self.lap_pe[:N].unsqueeze(0)                   # (1, N, d_model)
+        lap_pe = self.lap_pe[:N].to(device=x.device, dtype=x.dtype)   # (N, d_model)
+        lap_pe = lap_pe.unsqueeze(0).expand(B, -1, -1)                # (B, N, d_model)
         
         # In addition, we apply dropout to the sums of the embeddings 
         # in both the encoder and decoder stacks. For the base model, we use a rate of Pdrop = 0.1.
