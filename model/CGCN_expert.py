@@ -19,7 +19,7 @@ class CGCN_expert(nn.Module):
         
         # Embeddings inside the model
         self.LapPE = ProjectionWithLapPE( in_channels, d_model, dropout=dropout, 
-                                         num_nodes=num_nodes, G=G, batch_size=4 )
+                                         num_nodes=num_nodes, G=G )
         
         # Chebuchev Conv layers (Dynamic definition)
         self.chebConvs = nn.ModuleList()

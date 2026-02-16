@@ -17,7 +17,7 @@ class GNNArma_expert(nn.Module):
         
         # Embeddings inside the model
         self.LapPE = ProjectionWithLapPE( in_channels, d_model, dropout=dropout, 
-                                         num_nodes=num_nodes, G=G, batch_size=4 )
+                                         num_nodes=num_nodes, G=G )
         
         # ARMA convolutional graph layers (Dynamic definition)
         self.ARMAconvs = nn.ModuleList()

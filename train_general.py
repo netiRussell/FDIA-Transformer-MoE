@@ -61,7 +61,7 @@ if __name__ == '__main__':
                   "batch_size": 4, # how many samples to load in per grads calculations
                   "n_lrWarmup_steps": 500, # 1 batch = 1 step
                   
-                  "model_selected": 1,
+                  "model_selected": 6,
                       #0 = CGCN
                       #1 = ARMAConv
                       #2 = ARMA-Transformer (ACEOT)
@@ -177,8 +177,8 @@ if __name__ == '__main__':
                       
                       "pretrained_MoE_config": {
                           "apply": True,
-                          "CGCN_checkpoint_name": "CGCN_expert2026_02_10", # don't include .tar extensions
-                          "ARMAConv_checkpoint_name": "ARMAConv_expert2026_02_10", # don't include .tar extensions
+                          "CGCN_checkpoint_name": "CGCN_expert2026_02_13", # don't include .tar extensions
+                          "ARMAConv_checkpoint_name": "ARMAConv_expert2026_02_13", # don't include .tar extensions
                           },
                         
                       "pos_weight": 6,
@@ -406,10 +406,14 @@ if __name__ == '__main__':
     elif( config["model_selected"] == 5 ):
         checkpoint_name = "LSTM"
     elif( config["model_selected"] == 6 ):
+        # Type of MoE
         if config["eotgmoe_specific"]["MoE_type"] == "hard":
             checkpoint_name = "EOTGMoE_hard"
         else: 
             checkpoint_name = "EOTGMoE_soft"
+        # Whether the pre-trained experts are used
+        if( config["eotgmoe_specific"]["pretrained_MoE_config"]["apply"] ):
+            checkpoint_name += "withExperts"
     elif( config["model_selected"] == 7 ):
         checkpoint_name = "ARMAConv_expert"
     elif( config["model_selected"] == 8 ):

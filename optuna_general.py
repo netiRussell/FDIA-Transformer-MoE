@@ -1,19 +1,18 @@
 import torch
 import torch.nn as nn
 import torch.optim as optim
-from torch_geometric.loader import DataLoader
-import random
 import logging
 import math
 
+import pandapower.topology as pptop
+import pandapower.networks as pn
+
 from torch.amp import autocast, GradScaler
-import numpy as np
-from torch.nn.utils import clip_grad_norm_
 from torch.optim.lr_scheduler import LambdaLR, CosineAnnealingLR, SequentialLR
 
 import optuna
 from optuna.trial import TrialState
-from optuna.samplers import TPESampler, CmaEsSampler
+from optuna.samplers import TPESampler
 from datetime import datetime
 
 from dataset import FDIADataset
@@ -47,7 +46,7 @@ if __name__ == '__main__':
                   "batch_size": 4, # 256 with gradient accumulation
                   "n_lrWarmup_steps": 500, # 1 batch = 1 step
                   
-                  "model_selected": 0,
+                  "model_selected": 8,
                       #0 = CGCN
                       #1 = ARMAConv
                       #2 = ARMA-Transformer
@@ -59,7 +58,7 @@ if __name__ == '__main__':
                       #8 = EOT-GMoE CGCN
                   
 
-                  "optuna_study_name": "studyARMAexpert_02_11_26",
+                  "optuna_study_name": "studyCGCNexpert_02_14_26#2",
     
                   
                   "cgcn_specific": {
@@ -232,11 +231,33 @@ if __name__ == '__main__':
         raise RuntimeError("Not implemented just yet...")
         print("EOTGMoE selected for the training")
         
+        if config["num_nodes"] == 14:
+            net = pn.case14()
+        elif config["num_nodes"] == 118:
+            net = pn.case118()
+        elif config["num_nodes"] == 300:
+            net = pn.case300()
+        else:
+            raise IndexError("Incorrect config['num_nodes'] provided")
+    
+        config["eotgmoe_specific"]["G"] = pptop.create_nxgraph(net, respect_switches=False, include_impedances=False)
+        
         n_lrWarmup_steps = config["eotgmoe_specific"]["n_lrWarmup_steps"]
         config["study_name"] = "EOTGMoE"
     
     elif( config["model_selected"] == 7 ):
         print("EOTGMoE ARMAConv expert selected for the training")
+        
+        if config["num_nodes"] == 14:
+            net = pn.case14()
+        elif config["num_nodes"] == 118:
+            net = pn.case118()
+        elif config["num_nodes"] == 300:
+            net = pn.case300()
+        else:
+            raise IndexError("Incorrect config['num_nodes'] provided")
+    
+        config["eotgmoe_specific"]["G"] = pptop.create_nxgraph(net, respect_switches=False, include_impedances=False)
         
         n_lrWarmup_steps = config["eotgmoe_specific"]["n_lrWarmup_steps"]
         config["study_name"] = "EOTGMoE_ARMAConv"
@@ -250,6 +271,17 @@ if __name__ == '__main__':
         
     elif( config["model_selected"] == 8 ):
         print("EOTGMoE CGCN expert selected for the training")
+        
+        if config["num_nodes"] == 14:
+            net = pn.case14()
+        elif config["num_nodes"] == 118:
+            net = pn.case118()
+        elif config["num_nodes"] == 300:
+            net = pn.case300()
+        else:
+            raise IndexError("Incorrect config['num_nodes'] provided")
+    
+        config["eotgmoe_specific"]["G"] = pptop.create_nxgraph(net, respect_switches=False, include_impedances=False)
          
         n_lrWarmup_steps = config["eotgmoe_specific"]["n_lrWarmup_steps"]
         config["study_name"] = "EOTGMoE_CGCN"

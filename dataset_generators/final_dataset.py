@@ -36,6 +36,7 @@ dataset_config = {
     "normal_scaling": False,
     "standardize_data": True,
     "show_tsne": True,
+    "max_actual_samples": 34560,
 }
 
 # Automatically adjust global config
@@ -57,7 +58,7 @@ elif dataset_config["num_nodes"] == 118:
     dataset_config["final_dataset_path"] = "../final_datasetIEEE118"
 elif dataset_config["num_nodes"] == 300:
     dataset_config["max_timesteps"] = 44635+1 # 1 sample didn't converge in the init_dataset.py file
-    dataset_config["tau_outliner"] = 10.5
+    dataset_config["tau_outliner"] = 11.5
     dataset_config["r_min"] = 6
     dataset_config["r_max"] = 8
     dataset_config["net_template"] = pn.case300()
@@ -830,7 +831,7 @@ if __name__ == '__main__':
             np.save(os.path.join(root, base), arr)
     
     # T-SNE
-    all_ids = list([i for i in range(1, dataset_config["max_timesteps"])])
+    all_ids = list([i for i in range(1, dataset_config["max_actual_samples"])])
     all_files = [os.path.join(root, f"X_{idx}.npy") for idx in all_ids]
     if( dataset_config['show_tsne'] ):
         tsne(all_files, dataset_config["num_nodes"], "t-SNE Projection (post)")
