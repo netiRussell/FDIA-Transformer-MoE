@@ -24,7 +24,7 @@ np.random.seed(123)
 
 
 test_config = {
-    "checkpoint_name": "EOTGMoE_soft2026_02_15",
+    "checkpoint_name": "CGCN2026_02_13",
     "num_nodes": 118,
     "eps": 1e-12, # needed for efficient prevention of the division by zero
     "threshold": 0.5,

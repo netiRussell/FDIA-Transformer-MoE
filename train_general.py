@@ -19,7 +19,7 @@ from torch.optim.lr_scheduler import LambdaLR, CosineAnnealingLR, SequentialLR
 
 from dataset import FDIADataset
 from dataset_generators.functions import save_checkpoint, preparePyGDataset, selectDevice
-from dataset_generators.functions import define_modelCGCN, define_modelARMA, define_modelTransformer, define_modelCNN, define_modelMLP, define_modelLSTM, define_modelEOTGMoE, define_modelEOTGMoE_ARMAConv, define_modelEOTGMoE_CGCN
+from dataset_generators.functions import define_modelCGCN, define_modelARMA, define_modelTransformer, define_modelCNN, define_modelMLP, define_modelLSTM, define_modelEOTGMoE, define_modelEOTGMoE_ARMAConv, define_modelEOTGMoE_CGCN, define_modelEOTGMoE_LSTM
 from dataset_generators.functions import train_epoch, validate
 
 # TODO: delete at the final stage
@@ -53,7 +53,7 @@ if __name__ == '__main__':
                   "in_channels": 2,
                   "early_stop_patience": 15,
                   "patience_warmup": 30, # number of epochs before the patience counter starts working
-                  "num_workers": 4,
+                  "num_workers": 2,
                   
                   
                   "num_nodes": 118,
@@ -61,7 +61,7 @@ if __name__ == '__main__':
                   "batch_size": 4, # how many samples to load in per grads calculations
                   "n_lrWarmup_steps": 500, # 1 batch = 1 step
                   
-                  "model_selected": 6,
+                  "model_selected": 7,
                       #0 = CGCN
                       #1 = ARMAConv
                       #2 = ARMA-Transformer (ACEOT)
@@ -71,6 +71,7 @@ if __name__ == '__main__':
                       #6 = EOT-GMoE
                       #7 = EOT-GMoE ARMAConv
                       #8 = EOT-GMoE CGCN
+                      #9 = EOT-GMoE LSTM
                   
                   "cgcn_specific": {
                       "lr": 1e-2, 
@@ -151,37 +152,42 @@ if __name__ == '__main__':
                       },
                   
                   "eotgmoe_specific": {
-                      "lr": 3e-4, 
+                      "lr": 2.651e-3, 
                       "weight_decay": 1e-3,
                       "n_lrWarmup_steps": 800, # 1 batch = 1 step
                       
                       "d_model": 128,    # channels of a transformer-encoder
                       "d_router": 256,  # channels for FFN-like router
                       "num_head": 8,    # num of transformer heads
-                      "dropout": 0.25,  # dropout
+                      "dropout": 0.1916,  # dropout
                       "numEOTGMoE_layers": 2,
                       "leakyRelu_rate": 0.1,
                       
                       "CGCN_config": {
                           "num_CGCN_layers": 4,
                           "hidden_channels": 128,
-                          "Ks": 4,
+                          "Ks": 7,
                           },
                           
                       "ARMAConv_config": {
-                          "num_ARMA_layers": 3, 
+                          "num_ARMA_layers": 4, 
                           "hidden_channels": 128,
-                          "num_stacks": 3,  # K
-                          "num_layers": 2,    
+                          "num_stacks": 4,  # K
+                          "num_layers": 6,    
+                          },
+                      
+                      "LSTM_config": {
+                          "num_LSTM_layers": 3,
+                          "units": 32,   
                           },
                       
                       "pretrained_MoE_config": {
-                          "apply": True,
+                          "apply": False,
                           "CGCN_checkpoint_name": "CGCN_expert2026_02_13", # don't include .tar extensions
                           "ARMAConv_checkpoint_name": "ARMAConv_expert2026_02_13", # don't include .tar extensions
                           },
                         
-                      "pos_weight": 6,
+                      "pos_weight": 2.356,
                       "MoE_type": "soft",
                       "router_entropy_weight": 5e-3,   # encourages using multiple experts (prevents collapse)
                       "router_z_loss_weight": 5e-4,    # stabilizes router logits (Switch-style z-loss)
@@ -263,7 +269,9 @@ if __name__ == '__main__':
         pos_weight = config["lstm_specific"]["pos_weight"]
         n_lrWarmup_steps = config["lstm_specific"]["n_lrWarmup_steps"]
     
-    elif( config["model_selected"] == 6 ):
+    elif( config["model_selected"] == 6 or config["model_selected"] == 7
+         or config["model_selected"] == 8 or config["model_selected"] == 9):
+        
         print("EOT-GMoE selected for the training")
         if config["eotgmoe_specific"]["MoE_type"] == "hard":
             print("MoE type: hard")
@@ -281,47 +289,21 @@ if __name__ == '__main__':
     
         config["eotgmoe_specific"]["G"] = pptop.create_nxgraph(net, respect_switches=False, include_impedances=False)
         
-        model = define_modelEOTGMoE(None, config).to(device)
-        lr = config["eotgmoe_specific"]["lr"]
-        weight_decay = config["eotgmoe_specific"]["weight_decay"]
-        pos_weight = config["eotgmoe_specific"]["pos_weight"]
-        n_lrWarmup_steps = config["eotgmoe_specific"]["n_lrWarmup_steps"]
-    
-    elif( config["model_selected"] == 7 ):
-        print("EOT-GMoE ARMAConv selected for the training")
+        if( config["model_selected"] == 6 ):
+            print("The entire MoE is selected for the training")
+            model = define_modelEOTGMoE(None, config).to(device)
+        elif( config["model_selected"] == 7 ):
+            print("EOT-GMoE ARMAConv selected for the training")
+            model = define_modelEOTGMoE_ARMAConv(None, config).to(device)
         
-        if config["num_nodes"] == 14:
-            net = pn.case14()
-        elif config["num_nodes"] == 118:
-            net = pn.case118()
-        elif config["num_nodes"] == 300:
-            net = pn.case300()
-        else:
-            raise IndexError("Incorrect config['num_nodes'] provided")
-    
-        config["eotgmoe_specific"]["G"] = pptop.create_nxgraph(net, respect_switches=False, include_impedances=False)
+        elif( config["model_selected"] == 8 ):
+            print("EOT-GMoE CGCN selected for the training")         
+            model = define_modelEOTGMoE_CGCN(None, config).to(device)
         
-        model = define_modelEOTGMoE_ARMAConv(None, config).to(device)
-        lr = config["eotgmoe_specific"]["lr"]
-        weight_decay = config["eotgmoe_specific"]["weight_decay"]
-        pos_weight = config["eotgmoe_specific"]["pos_weight"]
-        n_lrWarmup_steps = config["eotgmoe_specific"]["n_lrWarmup_steps"]
-    
-    elif( config["model_selected"] == 8 ):
-        print("EOT-GMoE CGCN selected for the training")
-        
-        if config["num_nodes"] == 14:
-            net = pn.case14()
-        elif config["num_nodes"] == 118:
-            net = pn.case118()
-        elif config["num_nodes"] == 300:
-            net = pn.case300()
-        else:
-            raise IndexError("Incorrect config['num_nodes'] provided")
-    
-        config["eotgmoe_specific"]["G"] = pptop.create_nxgraph(net, respect_switches=False, include_impedances=False)
-        
-        model = define_modelEOTGMoE_CGCN(None, config).to(device)
+        elif( config["model_selected"] == 9 ):
+            print("EOT-GMoE LSTM selected for the training")
+            model = define_modelEOTGMoE_LSTM(None, config).to(device)
+
         lr = config["eotgmoe_specific"]["lr"]
         weight_decay = config["eotgmoe_specific"]["weight_decay"]
         pos_weight = config["eotgmoe_specific"]["pos_weight"]
@@ -418,6 +400,8 @@ if __name__ == '__main__':
         checkpoint_name = "ARMAConv_expert"
     elif( config["model_selected"] == 8 ):
         checkpoint_name = "CGCN_expert"
+    elif( config["model_selected"] == 9 ):
+        checkpoint_name = "LSTM_expert"
     else:
         raise IndexError("Incorrect model ID selected")
     

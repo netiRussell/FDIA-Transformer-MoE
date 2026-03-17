@@ -17,7 +17,7 @@ from datetime import datetime
 
 from dataset import FDIADataset
 from dataset_generators.functions import preparePyGDataset, selectDevice
-from dataset_generators.functions import define_modelCGCN, define_modelARMA, define_modelTransformer, define_modelCNN, define_modelMLP, define_modelLSTM, define_modelEOTGMoE_ARMAConv, define_modelEOTGMoE_CGCN
+from dataset_generators.functions import define_modelCGCN, define_modelARMA, define_modelTransformer, define_modelCNN, define_modelMLP, define_modelLSTM, define_modelEOTGMoE_ARMAConv, define_modelEOTGMoE_CGCN, define_modelEOTGMoE_LSTM
 from dataset_generators.functions import train_epoch, validate
 
 # TODO: delete at the final stage
@@ -33,12 +33,13 @@ if __name__ == '__main__':
                   "accumulated_batch_size": 256,
                   "in_channels": 2,
                   "early_stop_patience": 15,
-                  "num_workers": 4,
+                  "num_workers": 2,
                   
                   "tuning": True,              # only True during Optuna
                   "tune_train_samples": 30000,
                   "tune_val_samples": 4000,
                   "tune_num_epochs": 256,
+                  "init_params": None,
                   
                   
                   "num_nodes": 118,
@@ -46,19 +47,20 @@ if __name__ == '__main__':
                   "batch_size": 4, # 256 with gradient accumulation
                   "n_lrWarmup_steps": 500, # 1 batch = 1 step
                   
-                  "model_selected": 8,
-                      #0 = CGCN
-                      #1 = ARMAConv
-                      #2 = ARMA-Transformer
-                      #3 = CNN
-                      #4 = MLP
-                      #5 = LSTM
-                      #6 = EOT-GMoE
-                      #7 = EOT-GMoE ARMAConv
-                      #8 = EOT-GMoE CGCN
+                  "model_selected": 2,
+                      #0 = CGCN                 (118 here)
+                      #1 = ARMAConv             (118, 300 here)
+                      #2 = ARMA-Transformer     (118 here)
+                      #3 = CNN                  (...)
+                      #4 = MLP                  (..., 118 is done)
+                      #5 = LSTM                 (fully running on different server, 118 is done)
+                      #6 = EOT-GMoE             (...)
+                      #7 = EOT-GMoE ARMAConv    (fully running on different server, 118 is done)
+                      #8 = EOT-GMoE CGCN        (118 is running on different server)
+                      #9 = EOT-GMoE LSTM
                   
 
-                  "optuna_study_name": "studyCGCNexpert_02_14_26#2",
+                  "optuna_study_name": "studyACEOT_02_17_26#4",
     
                   
                   "cgcn_specific": {
@@ -165,6 +167,11 @@ if __name__ == '__main__':
                           "num_layers": 2,    
                           },
                       
+                      "LSTM_config": {
+                          "num_LSTM_layers": 3,
+                          "units": 32,   
+                          },
+                      
                       "pretrained_MoE_config": {
                           "apply": False,
                           "CGCN_checkpoint_name": "CGCN_expert2026_02_10", # don't include .tar extensions
@@ -188,7 +195,7 @@ if __name__ == '__main__':
     device = selectDevice()
     
     # - Scaler and Autocast -
-    use_amp = (device.type == 'cuda')  # or make it a config flag
+    use_amp = (device.type == 'cuda')
     
     n_lrWarmup_steps = 0
     if( config["model_selected"] == 0 ):
@@ -197,11 +204,28 @@ if __name__ == '__main__':
         n_lrWarmup_steps = config["cgcn_specific"]["n_lrWarmup_steps"]
         config["study_name"] = "CGCN"
         
+        config["init_params"] = {
+                "num_CGCN_layers": 3,
+                "u": 96, # hidden channels
+                "Ks": 4,
+                "dropout": 0.1,
+                "pos_weight": 3,
+            }
+        
     elif( config["model_selected"] == 1 ):
         print("ARMA selected for the training")
         
         n_lrWarmup_steps = config["arma_specific"]["n_lrWarmup_steps"]
         config["study_name"] = "ARMA"
+        
+        config["init_params"] = {
+                "num_ARMA_layers": 3, 
+                "hidden_channels": 64,
+                "num_stacks": 3,
+                "num_layers": 5,
+                "dropout": 0.20,
+                "pos_weight": 1.5,
+            }
         
     elif( config["model_selected"] == 2 ):
         print("ARMA-Transformer selected for the training")
@@ -209,11 +233,33 @@ if __name__ == '__main__':
         n_lrWarmup_steps = config["transformer_specific"]["n_lrWarmup_steps"]
         config["study_name"] = "ARMA-Transformer"
         
+        config["init_params"] = {
+                "num_ARMA_layers": 3, 
+                "hidden_channels": 64, # channels for ARMA 
+                "num_stacks": 2,  # K
+                "num_layers": 3,
+                "d_model_channels": 256, # channels of a transformer-encoder
+                "dim_feedforward": 512,
+                "transformer_heads": 4,
+                "transformer_layers": 2,
+                "leakyRelu_rate": 0.1,
+                "dropout": 0.2, 
+                "pos_weight": 9,
+            }
+        
     elif( config["model_selected"] == 3 ):
         print("CNN selected for the training")
         
         n_lrWarmup_steps = config["cnn_specific"]["n_lrWarmup_steps"]
         config["study_name"] = "CNN"
+        
+        config["init_params"] = {
+                "num_CNN_layers": 3,
+                "Ks": 3,
+                "units": 64,
+                "dropout": 0.15,
+                "pos_weight": 2,
+            }
     
     elif( config["model_selected"] == 4 ):
         print("MLP selected for the training")
@@ -221,14 +267,29 @@ if __name__ == '__main__':
         n_lrWarmup_steps = config["mlp_specific"]["n_lrWarmup_steps"]
         config["study_name"] = "MLP"
         
+        config["init_params"] = {
+                "num_MLP_layers": 3,
+                "units": 128,
+                "dropout": 0.114533,
+                "pos_weight": 1.794952,
+                "lr": 3.664e-3,
+            }
+        
     elif( config["model_selected"] == 5 ):
         print("LSTM selected for the training")
         
         n_lrWarmup_steps = config["lstm_specific"]["n_lrWarmup_steps"]
         config["study_name"] = "LSTM"
+        
+        config["init_params"] = {
+                "num_LSTM_layers": 4,
+                "units": 64, 
+                "dropout": 0.1,
+                "pos_weight": 8.4,
+            }
     
-    elif( config["model_selected"] == 6 ):
-        raise RuntimeError("Not implemented just yet...")
+    elif( config["model_selected"] == 6 or config["model_selected"] == 7
+         or config["model_selected"] == 8 or config["model_selected"] == 9 ):
         print("EOTGMoE selected for the training")
         
         if config["num_nodes"] == 14:
@@ -241,56 +302,51 @@ if __name__ == '__main__':
             raise IndexError("Incorrect config['num_nodes'] provided")
     
         config["eotgmoe_specific"]["G"] = pptop.create_nxgraph(net, respect_switches=False, include_impedances=False)
-        
         n_lrWarmup_steps = config["eotgmoe_specific"]["n_lrWarmup_steps"]
-        config["study_name"] = "EOTGMoE"
     
-    elif( config["model_selected"] == 7 ):
-        print("EOTGMoE ARMAConv expert selected for the training")
-        
-        if config["num_nodes"] == 14:
-            net = pn.case14()
-        elif config["num_nodes"] == 118:
-            net = pn.case118()
-        elif config["num_nodes"] == 300:
-            net = pn.case300()
-        else:
-            raise IndexError("Incorrect config['num_nodes'] provided")
-    
-        config["eotgmoe_specific"]["G"] = pptop.create_nxgraph(net, respect_switches=False, include_impedances=False)
-        
-        n_lrWarmup_steps = config["eotgmoe_specific"]["n_lrWarmup_steps"]
-        config["study_name"] = "EOTGMoE_ARMAConv"
-        config["init_params"] = {
-                "pos_weight": 1.5,
-                "num_ARMA_layers": 3,
-                "hidden_channels": 128,
-                "num_stacks": 3,
-                "num_layers": 2,
-            }
-        
-    elif( config["model_selected"] == 8 ):
-        print("EOTGMoE CGCN expert selected for the training")
-        
-        if config["num_nodes"] == 14:
-            net = pn.case14()
-        elif config["num_nodes"] == 118:
-            net = pn.case118()
-        elif config["num_nodes"] == 300:
-            net = pn.case300()
-        else:
-            raise IndexError("Incorrect config['num_nodes'] provided")
-    
-        config["eotgmoe_specific"]["G"] = pptop.create_nxgraph(net, respect_switches=False, include_impedances=False)
-         
-        n_lrWarmup_steps = config["eotgmoe_specific"]["n_lrWarmup_steps"]
-        config["study_name"] = "EOTGMoE_CGCN"
-        config["init_params"] = {
-                "pos_weight": 3,
-                "num_CGCN_layers": 4,
-                "hidden_channels": 128,
-                "Ks": 4,
-            }
+        if( config["model_selected"] == 6 ):
+            print("The entire MoE model is selected for the training")
+            raise RuntimeError("Not implemented just yet...")
+            
+            config["study_name"] = "EOTGMoE"
+            config["init_params"] = {
+                    
+                }
+            
+        elif( config["model_selected"] == 7 ):
+            print("EOTGMoE ARMAConv expert selected for the training")
+            
+            config["study_name"] = "EOTGMoE_ARMAConv"
+            config["init_params"] = {
+                    "dropout":0.2,
+                    "pos_weight": 1.5,
+                    "num_ARMA_layers": 3,
+                    "hidden_channels": 64,
+                    "num_stacks": 3,
+                    "num_layers": 5,
+                }
+            
+        elif( config["model_selected"] == 8 ):
+            print("EOTGMoE CGCN expert selected for the training")
+
+            config["study_name"] = "EOTGMoE_CGCN"
+            config["init_params"] = {
+                    "pos_weight": 3,
+                    "num_CGCN_layers": 4,
+                    "hidden_channels": 96,
+                    "Ks": 4,
+                    "dropout": 0.1,
+                }
+            
+        elif( config["model_selected"] == 9 ):
+            print("EOTGMoE LSTM expert selected for the training")
+
+            config["study_name"] = "EOTGMoE_LSTM"
+            config["init_params"] = {
+                    "num_LSTM_layers": 4,
+                    "hidden_channels": 96,
+                    "dropout": 0.1,
+                }
         
     else:
         raise IndexError("Incorrect model ID selected")
@@ -334,7 +390,8 @@ if __name__ == '__main__':
                 weight_decay = config["mlp_specific"]["weight_decay"]
             elif( config["model_selected"] == 5 ):
                 weight_decay = config["lstm_specific"]["weight_decay"]
-            elif( config["model_selected"] == 6 or config["model_selected"] == 7 or config["model_selected"] == 8  ):
+            elif( config["model_selected"] == 6 or config["model_selected"] == 7 
+                 or config["model_selected"] == 8 or config["model_selected"] == 9  ):
                 weight_decay = config["eotgmoe_specific"]["weight_decay"]
             else:
                 raise IndexError("Incorrect model ID selected")
@@ -364,7 +421,7 @@ if __name__ == '__main__':
                 hyperparams["hidden_channels"] = trial.suggest_categorical("u", [16, 32, 64, 96, 128])
                 
                 # Generate Ks
-                hyperparams["Ks"] = trial.suggest_categorical("Ks", [3, 5, 7])
+                hyperparams["Ks"] = trial.suggest_categorical("Ks", [3, 4, 5, 7])
                 
                 # Model
                 model = define_modelCGCN(hyperparams, config).to(device)
@@ -392,6 +449,30 @@ if __name__ == '__main__':
                 
             elif( config["model_selected"] == 2 ):
                 print("Transformer has been selected")
+                
+                # Generate channels for attention
+                hyperparams["d_model_channels"] = trial.suggest_categorical("d_model_channels", [32, 64, 128, 256, 512])
+                
+                # Generate FFN dimensions
+                hyperparams["dim_feedforward"] = trial.suggest_categorical("dim_feedforward", [64, 128, 256, 512, 1024])
+                
+                # Generate number of transformer heads
+                hyperparams["transformer_heads"] = trial.suggest_categorical("transformer_heads", [2, 4, 6])
+                
+                # Generate number of transformer layers
+                hyperparams["transformer_layers"] = trial.suggest_categorical("transformer_layers", [1, 2, 3, 4])
+                
+                # Generate hidden features
+                hyperparams["hidden_channels"] = trial.suggest_categorical("hidden_channels", [32, 64, 96, 128])
+                
+                # Generate number of stacks
+                hyperparams["num_stacks"] = trial.suggest_categorical("num_stacks", [2, 3, 4, 5])
+                
+                # Generate number of layers
+                hyperparams["num_layers"] = trial.suggest_categorical("num_layers", [3, 4, 5, 6])
+                
+                # Generate number of ARMA layers
+                hyperparams["num_ARMA_layers"] = trial.suggest_categorical("num_ARMA_layers", [3, 4])
                 
                 # Generate positive weight
                 hyperparams["pos_weight"] = trial.suggest_float("pos_weight", 1, 12)
@@ -489,10 +570,25 @@ if __name__ == '__main__':
                 hyperparams["hidden_channels"] = trial.suggest_categorical("u", [16, 32, 64, 96, 128])
                 
                 # Generate Ks
-                hyperparams["Ks"] = trial.suggest_categorical("Ks", [3, 5, 7])
+                hyperparams["Ks"] = trial.suggest_categorical("Ks", [3, 4, 5, 7])
                 
                 # Model
                 model = define_modelEOTGMoE_CGCN(hyperparams, config).to(device)
+            
+            elif( config["model_selected"] == 9 ):
+                print("EOTGMoE LSTM has been selected")
+                
+                # Generate positive weight
+                hyperparams["pos_weight"] = trial.suggest_float("pos_weight", 1, 10)
+                
+                # Generate number of CGCN layers
+                hyperparams["num_LSTM_layers"] = trial.suggest_categorical("num_LSTM_layers", [2, 3, 4, 5])
+                
+                # Generate hidden channels
+                hyperparams["hidden_channels"] = trial.suggest_categorical("u", [16, 32, 64, 96, 128, 256])
+                
+                # Model
+                model = define_modelEOTGMoE_LSTM(hyperparams, config).to(device)
                 
             else:
                 raise IndexError("Incorrect model ID selected")
@@ -572,6 +668,7 @@ if __name__ == '__main__':
                     
                     # Handle pruning based on the intermediate value
                     if trial.should_prune():
+                        print("Pruning... Reason: Optuna pruner's decision")
                         trial.set_user_attr("last_epoch", epoch)
                         trial.set_user_attr("f1_best_score", f1_best_score)
                         trial.set_user_attr("det_best_score", det_best_score)
@@ -593,6 +690,8 @@ if __name__ == '__main__':
             trial.set_user_attr("failed_reason", repr(e))
     
             # The trial will be counted as PRUNED (not FAILED):
+            print("Pruning... Reason: critical error.")
+            print(repr(e))
             raise optuna.exceptions.TrialPruned()
         
         # Free GPU memory between each trial
@@ -638,7 +737,7 @@ if __name__ == '__main__':
         study.enqueue_trial(config["init_params"])
     
     # Study with aggressive sampling
-    study.optimize(objective, n_trials=300, timeout=None)
+    study.optimize(objective, n_trials=300, timeout=None, gc_after_trial=True)
         
     """ In case you want to mix samplers in a single tuning run
     # Studying with fine sampling

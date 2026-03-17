@@ -22,6 +22,7 @@ try:
     from model.EOTGMoE import EOTGMoE
     from model.CGCN_expert import CGCN_expert
     from model.ARMA_expert import GNNArma_expert
+    from model.LSTM_expert import LSTM_expert
 except ImportError:
     print("[WARNING] Models were not imported. Source: functions.py")
     import traceback; traceback.print_exc()
@@ -34,6 +35,7 @@ except ImportError:
     EOTGMoE = None
     CGCN_expert = None
     GNNArma_expert = None
+    LSTM_expert = None
 
 
 # TODO: To be deleted
@@ -607,7 +609,7 @@ def define_modelEOTGMoE_ARMAConv(hyperparams, config):
             d_model=config["eotgmoe_specific"]["d_model"], 
             num_stacks=hyperparams["num_stacks"], 
             num_layers=hyperparams["num_layers"], 
-            dropout=config["eotgmoe_specific"]["dropout"], 
+            dropout=hyperparams["dropout"], 
             leakyRelu_rate=config["eotgmoe_specific"]["leakyRelu_rate"],
         )
     
@@ -635,8 +637,32 @@ def define_modelEOTGMoE_CGCN(hyperparams, config):
             d_model=config["eotgmoe_specific"]["d_model"], 
             hidden_channels=hyperparams["hidden_channels"], 
             Ks=hyperparams["Ks"], 
-            dropout=config["eotgmoe_specific"]["dropout"], 
+            dropout=hyperparams["dropout"], 
             leakyRelu_rate=config["eotgmoe_specific"]["leakyRelu_rate"] 
+        )
+    
+    return model
+
+def define_modelEOTGMoE_LSTM(hyperparams, config):
+    if hyperparams == None:
+        model = LSTM_expert(
+            G=config["eotgmoe_specific"]["G"],
+            in_channels=config["in_channels"], 
+            num_nodes=config["num_nodes"],
+            num_LSTM_layers=config["eotgmoe_specific"]["LSTM_config"]["num_LSTM_layers"], 
+            d_model=config["eotgmoe_specific"]["d_model"], 
+            hidden_channels=config["eotgmoe_specific"]["LSTM_config"]["hidden_channels"], 
+            dropout=config["eotgmoe_specific"]["dropout"], 
+        )
+    else:
+        model = LSTM_expert(
+            G=config["eotgmoe_specific"]["G"],
+            in_channels=config["in_channels"], 
+            num_nodes=config["num_nodes"],
+            num_LSTM_layers=hyperparams["num_LSTM_layers"], 
+            d_model=config["eotgmoe_specific"]["d_model"], 
+            hidden_channels=hyperparams["hidden_channels"], 
+            dropout=hyperparams["dropout"], 
         )
     
     return model
@@ -646,10 +672,6 @@ def train_epoch(model, optimizer, epoch, train_loader, criterion,
                 scheduler, config, device, autocast, use_amp, scaler):
     # Turn on the training mode
     model.train()
-    
-    # Run once to enforce LR warmup
-    # Required because optimizer starts with base lr
-    scheduler.step()
 
     # derive accumulation from config
     accum_steps = max(1, config["accumulated_batch_size"] // config["batch_size"])

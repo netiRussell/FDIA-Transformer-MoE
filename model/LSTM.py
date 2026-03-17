@@ -3,10 +3,6 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch_geometric.utils import to_dense_batch
 
-# to be deleted
-import sys
-
-# units = 64, layers = 2
 
 class LSTM(nn.Module):
     """
