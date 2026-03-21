@@ -57,6 +57,7 @@ class TransformerEncoderGMoESoft(nn.Module):
 
         # layer-normalization layer
         self.LayerNorm_att = nn.LayerNorm(self.d_model)
+        self.LayerNorm_exp = nn.ModuleList([nn.LayerNorm(self.d_model) for _ in range(len(len(list_of_experts.experts)))])
         self.LayerNorm_moe = nn.LayerNorm(self.d_model)
         
         # Residual scaling (helps localization stability)
@@ -114,6 +115,7 @@ class TransformerEncoderGMoESoft(nn.Module):
         for e in range(num_experts):                                  # run both experts (E=2)
             out_flat = self.list_of_experts(x_flat, edge_index, weights, expert_idx=e)
             out_e    = out_flat.reshape(batch_size, seq_len, self.d_model)
+            out_e    = self.LayerNorm_exp[e](out_e)
             w_e      = router_probs[:, e].reshape(batch_size, 1, 1)    # (B,1,1)
             expert_out_sum = expert_out_sum + out_e * w_e
         
@@ -126,14 +128,13 @@ class TransformerEncoderGMoESoft(nn.Module):
         moe_out = self.dropout(moe_out)
         final_out = self.LayerNorm_moe(att_normalized + self.moe_res_scale * moe_out)
 
-
         ## Aux losses
         avg_probs = router_probs.mean(dim=0)       # (E,) average over batch
         
         # Encourage balanced expert usage (maximize entropy)
         entropy = -(avg_probs * (avg_probs + eps).log()).sum()   # scalar
         
-        # IMPORTANT: compute z-loss on the *clean* logits (before Gumbel noise), if you use Gumbel
+        # Compute z-loss on the logits that do not have the Gumbel noise added to them
         z_loss = torch.logsumexp(router_logits_clean, dim=-1).pow(2).mean()
         
         # Final aux loss

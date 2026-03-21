@@ -53,11 +53,11 @@ if __name__ == '__main__':
                       #2 = ARMA-Transformer     (118 here)
                       #3 = CNN                  (...)
                       #4 = MLP                  (..., 118 is done)
-                      #5 = LSTM                 (fully running on different server, 118 is done)
+                      #5 = LSTM                 (300 is running on different server, 118 is done)
                       #6 = EOT-GMoE             (...)
-                      #7 = EOT-GMoE ARMAConv    (fully running on different server, 118 is done)
+                      #7 = EOT-GMoE ARMAConv    (fully running on different server)
                       #8 = EOT-GMoE CGCN        (118 is running on different server)
-                      #9 = EOT-GMoE LSTM
+                      #9 = EOT-GMoE LSTM        (...)
                   
 
                   "optuna_study_name": "studyACEOT_02_17_26#4",
@@ -150,7 +150,7 @@ if __name__ == '__main__':
                       "d_model": 128,    # channels of a transformer-encoder
                       "d_router": 256,  # channels for FFN-like router
                       "num_head": 8,    # num of transformer heads
-                      "dropout": 0.25,  # dropout
+                      "dropout": 0.1357,  # dropout
                       "numEOTGMoE_layers": 2,
                       "leakyRelu_rate": 0.1,
                       

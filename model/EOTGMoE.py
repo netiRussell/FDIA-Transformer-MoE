@@ -252,9 +252,6 @@ class EOTGMoE(nn.Module):
             else:
                 x = layer(x, edge_index, weights, padding_mask=None, return_moe_aux=False)
     
-        # Final layer normalization
-        x = self.final_ln(x)
-    
         # Classification logits per node (Localizing an attack)
         logits_nodes = self.classifier(x)
     

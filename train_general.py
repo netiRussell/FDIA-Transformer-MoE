@@ -61,7 +61,7 @@ if __name__ == '__main__':
                   "batch_size": 4, # how many samples to load in per grads calculations
                   "n_lrWarmup_steps": 500, # 1 batch = 1 step
                   
-                  "model_selected": 7,
+                  "model_selected": 8,
                       #0 = CGCN
                       #1 = ARMAConv
                       #2 = ARMA-Transformer (ACEOT)
@@ -152,14 +152,14 @@ if __name__ == '__main__':
                       },
                   
                   "eotgmoe_specific": {
-                      "lr": 2.651e-3, 
+                      "lr": 1.019e-2, 
                       "weight_decay": 1e-3,
                       "n_lrWarmup_steps": 800, # 1 batch = 1 step
                       
                       "d_model": 128,    # channels of a transformer-encoder
                       "d_router": 256,  # channels for FFN-like router
                       "num_head": 8,    # num of transformer heads
-                      "dropout": 0.1916,  # dropout
+                      "dropout": 0.1357,  # dropout
                       "numEOTGMoE_layers": 2,
                       "leakyRelu_rate": 0.1,
                       
@@ -187,7 +187,7 @@ if __name__ == '__main__':
                           "ARMAConv_checkpoint_name": "ARMAConv_expert2026_02_13", # don't include .tar extensions
                           },
                         
-                      "pos_weight": 2.356,
+                      "pos_weight": 1.9422,
                       "MoE_type": "soft",
                       "router_entropy_weight": 5e-3,   # encourages using multiple experts (prevents collapse)
                       "router_z_loss_weight": 5e-4,    # stabilizes router logits (Switch-style z-loss)
@@ -272,12 +272,6 @@ if __name__ == '__main__':
     elif( config["model_selected"] == 6 or config["model_selected"] == 7
          or config["model_selected"] == 8 or config["model_selected"] == 9):
         
-        print("EOT-GMoE selected for the training")
-        if config["eotgmoe_specific"]["MoE_type"] == "hard":
-            print("MoE type: hard")
-        else: 
-            print("MoE type: soft")
-        
         if config["num_nodes"] == 14:
             net = pn.case14()
         elif config["num_nodes"] == 118:
@@ -290,7 +284,11 @@ if __name__ == '__main__':
         config["eotgmoe_specific"]["G"] = pptop.create_nxgraph(net, respect_switches=False, include_impedances=False)
         
         if( config["model_selected"] == 6 ):
-            print("The entire MoE is selected for the training")
+            print("EOT-GMoE selected for the training")
+            if config["eotgmoe_specific"]["MoE_type"] == "hard":
+                print("MoE type: hard")
+            else: 
+                print("MoE type: soft")
             model = define_modelEOTGMoE(None, config).to(device)
         elif( config["model_selected"] == 7 ):
             print("EOT-GMoE ARMAConv selected for the training")
