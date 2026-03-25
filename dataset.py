@@ -49,7 +49,6 @@ class FDIADataset(torch.utils.data.Dataset):
         # Get raw target with both node-level and graph-level labels
         raw_y = torch.tensor(np.load(os.path.join(self.root, f"target_{i}.npy")),
                          dtype=torch.float)
-        
 
         # Node-level labels: 0/1 per–node target array of shape [2848]
         y = raw_y[:-1]

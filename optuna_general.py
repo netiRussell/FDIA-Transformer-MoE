@@ -18,36 +18,22 @@ from datetime import datetime
 from dataset import FDIADataset
 from dataset_generators.functions import preparePyGDataset, selectDevice
 from dataset_generators.functions import define_modelCGCN, define_modelARMA, define_modelTransformer, define_modelCNN, define_modelMLP, define_modelLSTM, define_modelEOTGMoE_ARMAConv, define_modelEOTGMoE_CGCN, define_modelEOTGMoE_LSTM
-from dataset_generators.functions import train_epoch, validate
+from dataset_generators.functions import train_epoch, validate, seed_everything
 
 # TODO: delete at the final stage
 import sys
 
 if __name__ == '__main__':
     
+    seed_everything(123)
+    
     # hyperparams at every function, configs
     
     # -- Define the params and hyperparams for training --
     config = {
                   "dataset_root": "./final_datasetIEEE118",
-                  "accumulated_batch_size": 256,
-                  "in_channels": 2,
-                  "early_stop_patience": 15,
-                  "num_workers": 2,
-                  
-                  "tuning": True,              # only True during Optuna
-                  "tune_train_samples": 30000,
-                  "tune_val_samples": 4000,
-                  "tune_num_epochs": 256,
-                  "init_params": None,
-                  
-                  
                   "num_nodes": 118,
-                  "num_epochs": 256,
-                  "batch_size": 4, # 256 with gradient accumulation
-                  "n_lrWarmup_steps": 500, # 1 batch = 1 step
-                  
-                  "model_selected": 2,
+                  "model_selected": 0,
                       #0 = CGCN                 (118 here)
                       #1 = ARMAConv             (118, 300 here)
                       #2 = ARMA-Transformer     (118 here)
@@ -58,10 +44,29 @@ if __name__ == '__main__':
                       #7 = EOT-GMoE ARMAConv    (fully running on different server)
                       #8 = EOT-GMoE CGCN        (118 is running on different server)
                       #9 = EOT-GMoE LSTM        (...)
+                  "optuna_study_name": "studyCGCN_02_17_26#7",
+                  # studyARMA_02_17_26
+                  # studyARMA300_031726
+                  # studyACEOT_02_17_26#4
+                  # studyCGCN_02_17_26#7
+                  
+                  
+                  "accumulated_batch_size": 256,
+                  "in_channels": 2,
+                  "early_stop_patience": 15,
+                  "num_workers": 2,
+                  
+                  "tuning": True,              # only True during Optuna
+                  "tune_train_samples": 30000,
+                  "tune_val_samples": 4000,
+                  "tune_num_epochs": 256,
+                  "init_params": None,
+                                   
+                  "num_epochs": 256,
+                  "batch_size": 4, # 256 with gradient accumulation
+                  "n_lrWarmup_steps": 500, # 1 batch = 1 step
                   
 
-                  "optuna_study_name": "studyACEOT_02_17_26#4",
-    
                   
                   "cgcn_specific": {
                       "lr": 1e-3, 

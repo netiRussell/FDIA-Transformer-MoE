@@ -20,13 +20,15 @@ from torch.optim.lr_scheduler import LambdaLR, CosineAnnealingLR, SequentialLR
 from dataset import FDIADataset
 from dataset_generators.functions import save_checkpoint, preparePyGDataset, selectDevice
 from dataset_generators.functions import define_modelCGCN, define_modelARMA, define_modelTransformer, define_modelCNN, define_modelMLP, define_modelLSTM, define_modelEOTGMoE, define_modelEOTGMoE_ARMAConv, define_modelEOTGMoE_CGCN, define_modelEOTGMoE_LSTM
-from dataset_generators.functions import train_epoch, validate
+from dataset_generators.functions import train_epoch, validate, seed_everything
 
 # TODO: delete at the final stage
 import sys
 import matplotlib.pyplot as plt
 
 if __name__ == '__main__':
+    
+    seed_everything(123)
     
     # -- Clear cache from the previous training --
     torch.cuda.empty_cache()
@@ -61,7 +63,7 @@ if __name__ == '__main__':
                   "batch_size": 4, # how many samples to load in per grads calculations
                   "n_lrWarmup_steps": 500, # 1 batch = 1 step
                   
-                  "model_selected": 8,
+                  "model_selected": 6,
                       #0 = CGCN
                       #1 = ARMAConv
                       #2 = ARMA-Transformer (ACEOT)
@@ -152,14 +154,14 @@ if __name__ == '__main__':
                       },
                   
                   "eotgmoe_specific": {
-                      "lr": 1.019e-2, 
+                      "lr": 2e-4, 
                       "weight_decay": 1e-3,
                       "n_lrWarmup_steps": 800, # 1 batch = 1 step
                       
                       "d_model": 128,    # channels of a transformer-encoder
                       "d_router": 256,  # channels for FFN-like router
                       "num_head": 8,    # num of transformer heads
-                      "dropout": 0.1357,  # dropout
+                      "dropout": 0.10,  # dropout
                       "numEOTGMoE_layers": 2,
                       "leakyRelu_rate": 0.1,
                       
@@ -182,12 +184,12 @@ if __name__ == '__main__':
                           },
                       
                       "pretrained_MoE_config": {
-                          "apply": False,
-                          "CGCN_checkpoint_name": "CGCN_expert2026_02_13", # don't include .tar extensions
-                          "ARMAConv_checkpoint_name": "ARMAConv_expert2026_02_13", # don't include .tar extensions
+                          "apply": True,
+                          "CGCN_checkpoint_name": "CGCN_expert2026_03_21", # don't include .tar extensions
+                          "ARMAConv_checkpoint_name": "ARMAConv_expert2026_03_18_f182", # don't include .tar extensions
                           },
                         
-                      "pos_weight": 1.9422,
+                      "pos_weight": 6,
                       "MoE_type": "soft",
                       "router_entropy_weight": 5e-3,   # encourages using multiple experts (prevents collapse)
                       "router_z_loss_weight": 5e-4,    # stabilizes router logits (Switch-style z-loss)

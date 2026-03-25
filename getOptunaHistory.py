@@ -2,9 +2,10 @@ import optuna
 import sys
 import logging
 
-study_name = "studyMLP300_030926_1"
+study_name = "studyARMA_02_17_26"
 # studyACEOT_02_17_26#4
 # studyARMA_02_17_26
+# studyARMA300_031726
 # studyCGCN_02_17_26#7
 # studyCNN_02_17_26
 

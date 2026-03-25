@@ -41,10 +41,12 @@ except ImportError:
 # TODO: To be deleted
 import sys
 # Enable reproducibility
-random.seed(123)
-torch.manual_seed(123)
-torch.cuda.manual_seed(123)
-np.random.seed(123)
+def seed_everything(seed: int):
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
 
 
 def saveNetwork( X, target, i, location):
@@ -270,7 +272,78 @@ def visualizeLossValid(fa, dr, f1, acc):
     # Adjust layout and show the plot
     plt.tight_layout()
     plt.show()
+  
+
+def prepareSequentialPyGDataset(config, FDIADataset):
+    """
+    Prepares PyG loaders and computes the demensions of input features
     
+
+    Parameters:
+    ----------
+    config: a Python dictionary
+      A dictionary of settings for the model and datasets
+      
+    FDIADataset: a PyTorch Dataset class
+      A PyG dataset that turns NumPy arrays into structured 'Data's
+
+      
+    Returns:
+    -------
+      train_loader: a PyTorch DataLoader
+          A DataLoader that holds samples for training
+          
+      valid_loader: a PyTorch DataLoader
+          A DataLoader that holds samples for validation
+          
+      test_loader: a PyTorch DataLoader
+          A DataLoader that holds samples for testing
+          
+      in_feats: Integer
+          An integer that represents the demensions of the input for the 1st layer
+          Which is just 4=(P, Q, V, angle) or 2=(P, Q) per node
+    """
+    # Get dataset map to navigate where each sample belongs
+    dataset_map_path = os.path.join(config["dataset_root"], "dataset_map.npy")
+    dataset_map = np.load(dataset_map_path, allow_pickle=True)
+
+    # Get indices for each dataset
+    train_indices = sorted(list(dataset_map[0]))
+    val_indices = sorted(list(dataset_map[1]))
+    test_indices = sorted(list(dataset_map[2]))
+
+    # Mix attacks and normal indices within the subsets
+    # [NOTE] Test is not shuffled for easier debugging
+    random.shuffle(train_indices)
+    random.shuffle(val_indices)
+    # Keep test ordered for easier debugging
+    
+    # Use less samples in Optuna to speed up tuning
+    if config.get("tuning", False):
+        train_indices = train_indices[:config["tune_train_samples"]]
+        val_indices   = val_indices[:config["tune_val_samples"]]
+    
+    # Get datasets
+    train_dataset = FDIADataset(train_indices, config["dataset_root"])
+    val_dataset = FDIADataset(val_indices, config["dataset_root"])
+    test_dataset = FDIADataset(test_indices, config["dataset_root"])
+
+    # Enable parallelism
+    num_workers = config.get("num_workers", 4)
+    dl_kwargs = dict(pin_memory=True, num_workers=num_workers)
+    if num_workers > 0:
+        dl_kwargs.update(dict(persistent_workers=True, prefetch_factor=2))
+    
+    # Define loaders for each data subset to sequentially load batches
+    train_loader = DataLoader(train_dataset, batch_size=config["batch_size"], shuffle=True, **dl_kwargs)
+    valid_loader = DataLoader(val_dataset, batch_size=1, shuffle=False, **dl_kwargs)
+    test_loader = DataLoader(test_dataset, batch_size=1, shuffle=False, **dl_kwargs)
+
+    # Get input features (Size of X in the first dimension)
+    # Size expected is 4 (P, Q, V, angle) or 2 (P, Q)
+    in_feats = train_dataset[0].x.size(1)
+
+    return train_loader, valid_loader, test_loader, in_feats
 
 def preparePyGDataset(config, FDIADataset):
     """
@@ -298,7 +371,7 @@ def preparePyGDataset(config, FDIADataset):
           A DataLoader that holds samples for testing
           
       in_feats: Integer
-          An integer that represents the demensions of the input for the 1st ChebConv layer
+          An integer that represents the demensions of the input for the 1st layer
           Which is just 4=(P, Q, V, angle) or 2=(P, Q) per node
     """
     
@@ -340,7 +413,7 @@ def preparePyGDataset(config, FDIADataset):
     test_loader = DataLoader(test_dataset, batch_size=1, shuffle=False, **dl_kwargs)
 
     # Get input features (Size of X in the first dimension)
-    # Supposed to be 4 (P, Q, V, angle) or 2 (P, Q)
+    # Size expected is 4 (P, Q, V, angle) or 2 (P, Q)
     in_feats = train_dataset[0].x.size(1)
     
     return train_loader, valid_loader, test_loader, in_feats
@@ -390,7 +463,7 @@ def generateDatasetStandardScaler( indices ):
     # The 2D array to be accumulated (num_train * 2848, num_feats).
     all_nodes = []   
     for i in indices:
-        Xi = np.load(f"./dataset/x_{i}.npy")   # shape=(2848,2 or 4)
+        Xi = np.load(f"./dataset/X_{i}.npy")   # shape=(2848,2 or 4)
         all_nodes.append(Xi)
         
     # Stack into shape (num_train, 2848, 2 or 4):
@@ -791,28 +864,35 @@ def validate(model, valid_loader, criterion, config, device):
     with torch.inference_mode():
         for batch in valid_loader:
             batch = batch.to(device, non_blocking=True)
-
+            
             logits_nodes, logits_graph = model(
                 batch.x, batch.edge_index, weights=batch.edge_attr, batch=batch.batch
             )
             logits_nodes = logits_nodes.reshape(-1)   # [num_nodes]
             logits_graph = logits_graph.reshape(-1)   # [B] (usually 1)
+            
+            targets_nodes = batch.y.to(logits_nodes.dtype)
 
-            targets_nodes = batch.y.to(logits_nodes.dtype)      # float
-            targets_graph = batch.y_graph.reshape(-1).to(torch.bool)
-
-            total_loss += criterion(logits_nodes, targets_nodes)
-
+            targets_graph_float = batch.y_graph.reshape(-1).to(logits_graph.dtype)
+            targets_graph_bool = batch.y_graph.reshape(-1).to(torch.bool)
+            
+            loss_graph = F.binary_cross_entropy_with_logits(
+                logits_graph.float(),
+                targets_graph_float.float()
+            )
+            
+            total_loss += criterion(logits_nodes, targets_nodes) + 0.5 * loss_graph
+            
             # Threshold logits directly (BCEWithLogitsLoss)
-            pred_nodes = (logits_nodes > 0)                      # bool [num_nodes]
-            pred_graph = (logits_graph > 0)                      # bool [B]
-
+            pred_nodes = (logits_nodes > 0)
+            pred_graph = (logits_graph > 0)
+            
             # Graph metrics
-            detection_acc += (pred_graph == targets_graph).all().long()
-            gTP += (pred_graph &  targets_graph).sum()
-            gFP += (pred_graph & ~targets_graph).sum()
-            gFN += (~pred_graph &  targets_graph).sum()
-            gTN += (~pred_graph & ~targets_graph).sum()
+            detection_acc += (pred_graph == targets_graph_bool).all().long()
+            gTP += (pred_graph &  targets_graph_bool).sum()
+            gFP += (pred_graph & ~targets_graph_bool).sum()
+            gFN += (~pred_graph &  targets_graph_bool).sum()
+            gTN += (~pred_graph & ~targets_graph_bool).sum()
 
             # Sample-wise SW metrics
             t_nodes_b = targets_nodes.to(torch.bool)

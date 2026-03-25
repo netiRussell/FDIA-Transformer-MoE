@@ -57,7 +57,7 @@ class TransformerEncoderGMoESoft(nn.Module):
 
         # layer-normalization layer
         self.LayerNorm_att = nn.LayerNorm(self.d_model)
-        self.LayerNorm_exp = nn.ModuleList([nn.LayerNorm(self.d_model) for _ in range(len(len(list_of_experts.experts)))])
+        self.LayerNorm_exp = nn.ModuleList([nn.LayerNorm(self.d_model) for _ in range(len(list_of_experts.experts))])
         self.LayerNorm_moe = nn.LayerNorm(self.d_model)
         
         # Residual scaling (helps localization stability)
