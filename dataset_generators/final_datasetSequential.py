@@ -549,7 +549,7 @@ def generate_As(t):
 
     # Apply the scale-based attack on the marked buses
     scales = np.random.uniform(0.8, 1.2, size=mask.sum())
-    Z[mask, :] = Z[mask, :] * scales[:, None]
+    Z[mask, :2] = Z[mask, :2] * scales[:, None]
   
     # Generate target(expected output) for multi-label supervised learning
     target = np.concatenate([mask.astype(int), [1]])
@@ -589,7 +589,7 @@ def generate_Ar(t):
     print("Ar attack chosen")
       
     # Apply the data replay based attack on the marked buses
-    Z[mask, :] = Z_tau[mask, :]
+    Z[mask, :2] = Z_tau[mask, :2]
   
     # Generate target(expected output) for multi-label supervised learning
     target = np.concatenate([mask.astype(int), [1]])
