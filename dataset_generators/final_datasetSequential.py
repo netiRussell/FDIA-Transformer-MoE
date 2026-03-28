@@ -41,11 +41,10 @@ torch.set_printoptions(sci_mode=False)
 
 # Global Config
 dataset_config = {
-    "num_nodes": 14,
+    "num_nodes": 118,
     "normal_scaling": False,
     "standardize_data": True,
     "show_tsne": True,
-    "max_actual_samples": 34560,
     
     "min_subset_range": 100,
     "max_subset_range": 500,
@@ -545,8 +544,6 @@ def generate_As(t):
                                 dataset_config["num_nodes"], dataset_config["init_dataset_path"])
         
     # - As data subset -
-    print("As attack chosen")
-
     # Apply the scale-based attack on the marked buses
     scales = np.random.uniform(0.8, 1.2, size=mask.sum())
     Z[mask, :2] = Z[mask, :2] * scales[:, None]
@@ -586,8 +583,6 @@ def generate_Ar(t):
                                     dataset_config["num_nodes"], dataset_config["init_dataset_path"])
         
     # - Ar data subset -
-    print("Ar attack chosen")
-      
     # Apply the data replay based attack on the marked buses
     Z[mask, :2] = Z_tau[mask, :2]
   
@@ -725,7 +720,7 @@ if __name__ == '__main__':
     # Collect healthy files from the training set
     # Note: By this point, the map contains only healthy samples
     Z_files = []
-    for i in dataset_map[0]:
+    for i in healthy_training_samples:
         fn = f"{dataset_config['final_dataset_path']}/X_{i}.npy"
         if not os.path.exists(fn):
             raise RuntimeError(f"{fn} missing")
@@ -868,9 +863,9 @@ if __name__ == '__main__':
                 raise RuntimeError(f"X_{i}.npy doesn't exist ->  dataset is corrupted")
     
         # Compute mean & std
-        sumv = np.zeros(2); sumq = np.zeros(2); count = 0
+        sumv = np.zeros(4); sumq = np.zeros(4); count = 0
         for fn in Z_list:
-            A = np.load(fn)            # shape (n,2) = (P,Q)
+            A = np.load(fn)            # shape (n,4) = (P,Q,V,theta)
             sumv  += A.sum(axis=0)
             sumq += (A*A).sum(axis=0)
             count += A.shape[0]

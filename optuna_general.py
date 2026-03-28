@@ -31,9 +31,9 @@ if __name__ == '__main__':
     
     # -- Define the params and hyperparams for training --
     config = {
-                  "dataset_root": "./final_datasetIEEE118",
-                  "num_nodes": 118,
-                  "model_selected": 0,
+                  "dataset_root": "./final_datasetIEEE300",
+                  "num_nodes": 300,
+                  "model_selected": 1,
                       #0 = CGCN                 (118 here)
                       #1 = ARMAConv             (118, 300 here)
                       #2 = ARMA-Transformer     (118 here)
@@ -44,7 +44,7 @@ if __name__ == '__main__':
                       #7 = EOT-GMoE ARMAConv    (fully running on different server)
                       #8 = EOT-GMoE CGCN        (118 is running on different server)
                       #9 = EOT-GMoE LSTM        (...)
-                  "optuna_study_name": "studyCGCN_02_17_26#7",
+                  "optuna_study_name": "studyARMA300_031726",
                   # studyARMA_02_17_26
                   # studyARMA300_031726
                   # studyACEOT_02_17_26#4
