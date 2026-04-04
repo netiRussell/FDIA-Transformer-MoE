@@ -53,7 +53,7 @@ if __name__ == '__main__':
                   "dataset_root": "./final_datasetIEEE118",
                   "accumulated_batch_size": 256, # this is when the backpropagation takes place
                   "in_channels": 2,
-                  "early_stop_patience": 15,
+                  "early_stop_patience": 16,
                   "patience_warmup": 30, # number of epochs before the patience counter starts working
                   "num_workers": 2,
                   

@@ -41,7 +41,7 @@ torch.set_printoptions(sci_mode=False)
 
 # Global Config
 dataset_config = {
-    "num_nodes": 118,
+    "num_nodes": 300,
     "normal_scaling": False,
     "standardize_data": True,
     "show_tsne": True,
@@ -892,3 +892,7 @@ if __name__ == '__main__':
     all_files = [os.path.join(root, f"X_{idx}.npy") for idx in all_ids]
     if( dataset_config['show_tsne'] ):
         tsne(all_files, dataset_config["num_nodes"], "t-SNE Projection (post)")
+        
+    # Print out the number of disregarded time steps
+    print(f"Disregarded time steps: {disregarded_t}")
+    print(f"Number of disregarded time steps: {len(disregarded_t)}")

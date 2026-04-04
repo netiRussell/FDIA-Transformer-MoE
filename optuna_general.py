@@ -17,7 +17,7 @@ from datetime import datetime
 
 from dataset import FDIADataset
 from dataset_generators.functions import preparePyGDataset, selectDevice
-from dataset_generators.functions import define_modelCGCN, define_modelARMA, define_modelTransformer, define_modelCNN, define_modelMLP, define_modelLSTM, define_modelEOTGMoE_ARMAConv, define_modelEOTGMoE_CGCN, define_modelEOTGMoE_LSTM
+from dataset_generators.functions import define_modelCGCN, define_modelARMA, define_modelTransformer, define_modelCNN, define_modelMLP, define_modelLSTM, define_modelEOTGMoE, define_modelEOTGMoE_ARMAConv, define_modelEOTGMoE_CGCN, define_modelEOTGMoE_LSTM
 from dataset_generators.functions import train_epoch, validate, seed_everything
 
 # TODO: delete at the final stage
@@ -31,9 +31,9 @@ if __name__ == '__main__':
     
     # -- Define the params and hyperparams for training --
     config = {
-                  "dataset_root": "./final_datasetIEEE300",
-                  "num_nodes": 300,
-                  "model_selected": 1,
+                  "dataset_root": "./final_datasetIEEE118",
+                  "num_nodes": 118,
+                  "model_selected": 6,
                       #0 = CGCN                 (118 here)
                       #1 = ARMAConv             (118, 300 here)
                       #2 = ARMA-Transformer     (118 here)
@@ -44,11 +44,12 @@ if __name__ == '__main__':
                       #7 = EOT-GMoE ARMAConv    (fully running on different server)
                       #8 = EOT-GMoE CGCN        (118 is running on different server)
                       #9 = EOT-GMoE LSTM        (...)
-                  "optuna_study_name": "studyARMA300_031726",
+                  "optuna_study_name": "studyEOTConvMoE118_040426",
                   # studyARMA_02_17_26
                   # studyARMA300_031726
                   # studyACEOT_02_17_26#4
                   # studyCGCN_02_17_26#7
+                  # studyEOTConvMoE118_040426
                   
                   
                   "accumulated_batch_size": 256,
@@ -311,7 +312,6 @@ if __name__ == '__main__':
     
         if( config["model_selected"] == 6 ):
             print("The entire MoE model is selected for the training")
-            raise RuntimeError("Not implemented just yet...")
             
             config["study_name"] = "EOTGMoE"
             config["init_params"] = {
@@ -539,7 +539,20 @@ if __name__ == '__main__':
             elif( config["model_selected"] == 6 ):
                 print("EOTGMoE has been selected")
                 
-                raise RuntimeError("Not implemented just yet...")
+                # Generate positive weight
+                hyperparams["pos_weight"] = trial.suggest_float("pos_weight", 1, 15)
+                
+                # Generate number of transformer heads
+                hyperparams["transformer_heads"] = trial.suggest_categorical("transformer_heads", [2, 4, 6, 8])
+                
+                # Generate number of MoE layers
+                hyperparams["numEOTGMoE_layers"] = trial.suggest_categorical("numEOTGMoE_layers", [1, 2, 3])
+                
+                # Generate dimensions of the gater(FFN)
+                hyperparams["d_ffn"] = trial.suggest_categorical("d_ffn", [64, 128, 256, 512])
+                
+                # Model
+                model = define_modelEOTGMoE(hyperparams, config).to(device)
             
             elif( config["model_selected"] == 7 ):
                 print("EOTGMoE ARMAConv has been selected")

@@ -653,7 +653,26 @@ def define_modelEOTGMoE(hyperparams, config):
             router_temperature=config["eotgmoe_specific"]["router_temperature"],
         )
     else:
-        sys.exit("Not implemented just yet...")
+        model = EOTGMoE(
+            MoE_type = config["eotgmoe_specific"]["MoE_type"],
+            G=config["eotgmoe_specific"]["G"],
+            in_channels=config["in_channels"], 
+            d_model=config["eotgmoe_specific"]["d_model"],
+            d_router=hyperparams["d_ffn"],
+            num_head=hyperparams["transformer_heads"],
+            dropout=hyperparams["dropout"],
+            bias=True, 
+            num_nodes=config["num_nodes"],
+            numEOTGMoE_layers=hyperparams["numEOTGMoE_layers"], 
+            leakyRelu_rate=config["eotgmoe_specific"]["leakyRelu_rate"], 
+            CGCN_config=config["eotgmoe_specific"]["CGCN_config"], 
+            ARMAConv_config=config["eotgmoe_specific"]["ARMAConv_config"],
+            pretrained_MoE_config=config["eotgmoe_specific"]["pretrained_MoE_config"],
+            
+            router_entropy_weight=config["eotgmoe_specific"]["router_entropy_weight"],
+            router_z_loss_weight=config["eotgmoe_specific"]["router_z_loss_weight"],
+            router_temperature=config["eotgmoe_specific"]["router_temperature"],
+        )
     
     return model
 
