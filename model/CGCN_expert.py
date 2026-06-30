@@ -46,17 +46,17 @@ class CGCN_expert(nn.Module):
         # Classifier
         self.classifier = nn.Linear(d_model, 1)
 
-    def forward(self, x, edge_index, weights, batch): 
+    def forward(self, x, edge_index, weights, *args, **kwargs): 
         # To be used for debugging only
         #if torch.isnan(x).any() or torch.isnan(weights).any():
         #    raise RuntimeError("Found NaN in inputs")
 
         # Get the batch size
-        current_batchSize = int(batch.max().item()) + 1
+        current_batchSize = x.shape[0] // self.num_nodes
         
         # Ensure flat node tensor matches B*N
-        assert x.size(0) == current_batchSize * self.num_nodes, \
-            f"x has {x.size(0)} nodes, expected {current_batchSize*self.num_nodes}"
+        #assert x.size(0) == current_batchSize * self.num_nodes, \
+          #  f"x has {x.size(0)} nodes, expected {current_batchSize*self.num_nodes}"
         
         # Reshape to (B, N, F)
         x = x.view(current_batchSize, self.num_nodes, -1).contiguous()
@@ -77,8 +77,8 @@ class CGCN_expert(nn.Module):
             x = self.leakyRelu(x)
             x = self.dropouts[idx](x)
             
-            if not torch.isfinite(x).all():
-                raise ValueError(f"Layer#{idx} output NaNs/Infs")
+            #if not torch.isfinite(x).all():
+             #   raise ValueError(f"Layer#{idx} output NaNs/Infs")
 
         # Reshape back to (B, N, d_model) for classifier
         x = x.view(current_batchSize, self.num_nodes, -1).contiguous()        

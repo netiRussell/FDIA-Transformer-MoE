@@ -3,15 +3,21 @@ import os
 import torch
 from datetime import datetime
 import matplotlib.pyplot as plt
-from sklearn.preprocessing import StandardScaler
-import joblib
 import random
 from torch_geometric.loader import DataLoader
-import pandapower.topology as pptop
 import networkx as nx
 from torch.nn.utils import clip_grad_norm_
 import torch.nn.functional as F
+from pathlib import Path
+import sys
+from dataset import FDIADatasetRegular, FDIADatasetTemporal
 
+# Import models relative to the root
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+GNNArma = GNNArmaTransformer = CGCN = CNN = MLP = LSTM = EOTGMoE = LSTM_scratch = None
 try:
     from model.ARMA import GNNArma
     from model.ARMA_Transformer import GNNArmaTransformer
@@ -20,33 +26,55 @@ try:
     from model.MLP import MLP
     from model.LSTM import LSTM
     from model.EOTGMoE import EOTGMoE
-    from model.CGCN_expert import CGCN_expert
-    from model.ARMA_expert import GNNArma_expert
-    from model.LSTM_expert import LSTM_expert
-except ImportError:
+    from model.LSTM_scratch import LSTM_scratch
+    from model.GATv2 import GATv2
+    from model.GCN import GCN
+    from model.TGAT import TGAT
+    from model.T_PITGAT import T_PITGAT
+except Exception:
     print("[WARNING] Models were not imported. Source: functions.py")
     import traceback; traceback.print_exc()
-    GNNArma = None
-    GNNArmaTransformer = None
-    CGCN = None
-    CNN = None
-    MLP = None
-    LSTM = None
-    EOTGMoE = None
-    CGCN_expert = None
-    GNNArma_expert = None
-    LSTM_expert = None
 
 
-# TODO: To be deleted
-import sys
 # Enable reproducibility
 def seed_everything(seed: int):
+    """
+    Enable reproducibility
+
+    Parameters:
+    ----------
+    seed : int
+    Seed numerical value
+
+
+    Returns:
+    -------
+    None
+    """
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
+
+
+def selectDevice():
+    """
+    Selects either GPU or CPU for tensor processing 
+
+    Parameters:
+    ----------
+        None
+
+      
+    Returns:
+    -------
+       The device selected for tensors (e.g., CPU, GPU) 
+    """
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    print(f"Device selected: {device}")
+    
+    return device
 
 
 def saveNetwork( X, target, i, location):
@@ -139,41 +167,48 @@ def load_tobeAttacked(G, irrelevant_buses, t_load, entry_bus, radius, r_min, num
     mask[T_x] = True
     
     # Z = Node features array
-    Z = np.load(f"{init_dataset_path}/Z_{t_load}.npy")
+    try:
+        Z = np.load(f"{init_dataset_path}/Z_{t_load}.npy")
+    except Exception:
+        return None, None, None
     
     return Z, mask, T_x
 
+
 def load_honest( t_load, number_nodes, init_dataset_path ):
-  """
-  Returns node features of timestep t_load and a mask 
-  filled with False values of size number_nodes
+    """
+    Returns node features of timestep t_load and a mask 
+    filled with False values of size number_nodes
 
-  Parameters:
-  ----------
-  t_load: Integer
-    Current timestep
-    
-  number_nodes: Integer
-      Number of nodes present in the current network
+    Parameters:
+    ----------
+    t_load: Integer
+        Current timestep
+        
+    number_nodes: Integer
+        Number of nodes present in the current network
 
-  init_dataset_path : String
-      The path to the directory where initial samples are located
+    init_dataset_path : String
+        The path to the directory where initial samples are located
 
-  Returns:
-  -------
-  Z : NumPy array filled with float values
+    Returns:
+    -------
+    Z : NumPy array filled with float values
     Node features array
 
-  mask : NumPy array filled with boolean values
-    Boolean mask used to selectively modify only the rows of data corresponding to True values in it
-  """
-  # Z = Node features array
-  Z = np.load(f"{init_dataset_path}/Z_{t_load}.npy")
+    mask : NumPy array filled with boolean values
+        Boolean mask used to selectively modify only the rows of data corresponding to True values in it
+    """
+    # Z = Node features array
+    try:
+        Z = np.load(f"{init_dataset_path}/Z_{t_load}.npy")
+    except Exception:
+        return None, None
 
-  # Declare and Define mask with no True values(nothing to attack)
-  mask = np.full(number_nodes, False, dtype="bool")
+    # Declare and Define mask with no True values(nothing to attack)
+    mask = np.full(number_nodes, False, dtype="bool")
 
-  return Z, mask
+    return Z, mask
 
 
 def save_checkpoint(state, name="checkpoint", path='./saved_grads/'):
@@ -182,10 +217,13 @@ def save_checkpoint(state, name="checkpoint", path='./saved_grads/'):
 
     Parameters:
     ----------
-    state : a Python object
+    state : Python object
       Object containing model's and optimizer's parameters
-      
-    path: a string
+    
+    name : string
+      Name of the state to be saved
+
+    path: string
       Path to the folder where the file containing current state will be saved
 
       
@@ -209,7 +247,6 @@ def save_checkpoint(state, name="checkpoint", path='./saved_grads/'):
     """
     
     torch.save(state, finalPath)
-
 
 
 def visualizeLossValid(fa, dr, f1, acc):
@@ -308,35 +345,24 @@ def prepareSequentialPyGDataset(config, FDIADataset):
     dataset_map = np.load(dataset_map_path, allow_pickle=True)
 
     # Get indices for each dataset
-    train_indices = sorted(list(dataset_map[0]))
-    val_indices = sorted(list(dataset_map[1]))
-    test_indices = sorted(list(dataset_map[2]))
+    train_indices = list(dataset_map[0])
+    val_indices = list(dataset_map[1])
+    test_indices = list(dataset_map[2])
 
-    # Mix attacks and normal indices within the subsets
-    # [NOTE] Test is not shuffled for easier debugging
-    random.shuffle(train_indices)
-    random.shuffle(val_indices)
-    # Keep test ordered for easier debugging
-    
-    # Use less samples in Optuna to speed up tuning
-    if config.get("tuning", False):
-        train_indices = train_indices[:config["tune_train_samples"]]
-        val_indices   = val_indices[:config["tune_val_samples"]]
-    
     # Get datasets
-    train_dataset = FDIADataset(train_indices, config["dataset_root"])
-    val_dataset = FDIADataset(val_indices, config["dataset_root"])
-    test_dataset = FDIADataset(test_indices, config["dataset_root"])
+    train_dataset = FDIADataset(train_indices, config["init_dataset_root"], config["dataset_root"], config["num_nodes"], config["seq_length"], config["in_channels"], config["include_PQ_true"])
+    val_dataset = FDIADataset(val_indices, config["init_dataset_root"], config["dataset_root"], config["num_nodes"], config["seq_length"], config["in_channels"], config["include_PQ_true"])
+    test_dataset = FDIADataset(test_indices, config["init_dataset_root"], config["dataset_root"], config["num_nodes"], config["seq_length"], config["in_channels"], config["include_PQ_true"])
 
     # Enable parallelism
-    num_workers = config.get("num_workers", 4)
-    dl_kwargs = dict(pin_memory=True, num_workers=num_workers)
+    num_workers = config.get("num_workers", 2)
+    dl_kwargs = dict(pin_memory=False, num_workers=num_workers)
     if num_workers > 0:
-        dl_kwargs.update(dict(persistent_workers=True, prefetch_factor=2))
+        dl_kwargs.update(dict(persistent_workers=True, prefetch_factor=1))
     
     # Define loaders for each data subset to sequentially load batches
     train_loader = DataLoader(train_dataset, batch_size=config["batch_size"], shuffle=True, **dl_kwargs)
-    valid_loader = DataLoader(val_dataset, batch_size=1, shuffle=False, **dl_kwargs)
+    valid_loader = DataLoader(val_dataset, batch_size=config["eval_batch_size"], shuffle=False, **dl_kwargs)
     test_loader = DataLoader(test_dataset, batch_size=1, shuffle=False, **dl_kwargs)
 
     # Get input features (Size of X in the first dimension)
@@ -345,146 +371,40 @@ def prepareSequentialPyGDataset(config, FDIADataset):
 
     return train_loader, valid_loader, test_loader, in_feats
 
-def preparePyGDataset(config, FDIADataset):
-    """
-    Prepares PyG loaders and computes the demensions of input features
+def get_dataset_loader(config, test=False):
+    # Include V and Theta, depending on the model(PI-based models often need extra information)
+    if( config["model_selected"] == 10 ):
+        print("Note: The true P and Q are included to the dataset")
+        config["include_PQ_true"] = True
+    else:
+        config["include_PQ_true"] = False
+
+
+    # Include multuple timestamps, depending on the model
+    if( config["model_selected"] == 5 or
+        (config["model_selected"] == 6 and (config["eotgmoe_specific"]["model_type"] == 1 or config["eotgmoe_specific"]["model_type"] == 2 
+                                            or config["eotgmoe_specific"]["model_type"] == 3 or config["eotgmoe_specific"]["model_type"] == 4))
+        or config["model_selected"] == 9 or config["model_selected"] == 10
+        ):
+        # Temporal-operator-driven model, load in multiple timestamps per sample
+        print(f"Note: dataset with {config['seq_length']} timestamps per samples is loaded")
+        train_loader, valid_loader, test_loader, _ = prepareSequentialPyGDataset(config, FDIADatasetTemporal)
+    else:
+        # Regular model, load in a single timesemp per sample
+        train_loader, valid_loader, test_loader, _ = prepareSequentialPyGDataset(config, FDIADatasetRegular)
     
-
-    Parameters:
-    ----------
-    config: a Python dictionary
-      A dictionary of settings for the model and datasets
-      
-    FDIADataset: a PyTorch Dataset class
-      A PyG dataset that turns NumPy arrays into structured 'Data's
-
-      
-    Returns:
-    -------
-      train_loader: a PyTorch DataLoader
-          A DataLoader that holds samples for training
-          
-      valid_loader: a PyTorch DataLoader
-          A DataLoader that holds samples for validation
-          
-      test_loader: a PyTorch DataLoader
-          A DataLoader that holds samples for testing
-          
-      in_feats: Integer
-          An integer that represents the demensions of the input for the 1st layer
-          Which is just 4=(P, Q, V, angle) or 2=(P, Q) per node
-    """
-    
-    # Definition of the lists containing all indices
-    all_indices = list(range(1, 34561))
-
-    # Get training indices
-    train_indices = all_indices[0:23041]
-
-    # Get validation indices
-    val_indices = all_indices[23040:28801]
-    
-    # Get test indices
-    test_indices = all_indices[28800:34561]
-
-    # Mix attacks and normal indices within the subsets
-    # [NOTE] Test is not shuffled for easier debugging
-    random.shuffle(train_indices)
-    random.shuffle(val_indices)
-    
-    if config.get("tuning", False):
-        train_indices = train_indices[:config["tune_train_samples"]]
-        val_indices   = val_indices[:config["tune_val_samples"]]
-
-    # Get datasets
-    train_dataset = FDIADataset(train_indices, config["dataset_root"])
-    val_dataset = FDIADataset(val_indices, config["dataset_root"])
-    test_dataset = FDIADataset(test_indices, config["dataset_root"])
-    
-    # Enable parallelism
-    num_workers = config.get("num_workers", 4)
-    dl_kwargs = dict(pin_memory=True, num_workers=num_workers)
-    if num_workers > 0:
-        dl_kwargs.update(dict(persistent_workers=True, prefetch_factor=2))
-
-    # Define loaders for each data subset to sequentially load batches
-    train_loader = DataLoader(train_dataset, batch_size=config["batch_size"], shuffle=True, **dl_kwargs )
-    valid_loader = DataLoader(val_dataset, batch_size=1, shuffle=False, **dl_kwargs)
-    test_loader = DataLoader(test_dataset, batch_size=1, shuffle=False, **dl_kwargs)
-
-    # Get input features (Size of X in the first dimension)
-    # Size expected is 4 (P, Q, V, angle) or 2 (P, Q)
-    in_feats = train_dataset[0].x.size(1)
-    
-    return train_loader, valid_loader, test_loader, in_feats
+    # Return loop-specific datasets
+    if(test):
+        return test_loader
+    else:
+        return train_loader, valid_loader 
 
 
-def selectDevice():
-    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    print(f"Device selected: {device}")
-    
-    return device
-
-
-def generateDatasetStandardScaler( indices ):
-    """
-    Generates data scaler and saves it on a disk to be utilized in __getitem__
-    
-
-    Parameters:
-    ----------
-    indices: a Python list
-        List of sample indices that will be used in the training set
-
-      
-    Returns:
-    -------
-      None
-      
-    Comments:
-    -------
-    To use, in dataset.py, in init function, add:
-        # Load the fitted StandardScaler:
-        scaler = joblib.load("train_scaler.joblib")
-        
-        # Save mean and scale from the scaler as model's parameters
-        # scaler.mean_ has a shape of (num_node_feats,), i.e. (P,Q or P,Q,V,angle)
-        # scaler.scale_ has a shape of (num_node_feats,), i.e. (2 or 4)
-        self.register_buffer("mean_", torch.tensor(scaler.mean_, dtype=torch.float))
-        self.register_buffer("scale_", torch.tensor(scaler.scale_, dtype=torch.float))
-    Then, in __getitem__, add:
-        # Apply Standard scaling
-        x = (x - self.mean_) / self.scale_
-        
-    """
-    print("Dataset Standard scaler generation is in progres...")
-    
-    # x_i.npy has shape (2848, num_feats),
-    # The 2D array to be accumulated (num_train * 2848, num_feats).
-    all_nodes = []   
-    for i in indices:
-        Xi = np.load(f"./dataset/X_{i}.npy")   # shape=(2848,2 or 4)
-        all_nodes.append(Xi)
-        
-    # Stack into shape (num_train, 2848, 2 or 4):
-    all_nodes = np.stack(all_nodes, axis=0)
-    
-    # Reshape to (num_train * 2848, 2 or 4):
-    ntot = all_nodes.shape[0] * all_nodes.shape[1]
-    all_nodes = all_nodes.reshape(ntot, all_nodes.shape[2])
-    
-    # Fit the scaler on these flattened features:
-    scaler = StandardScaler().fit(all_nodes)  
-    
-    # Save the scaler to disk (you can also just save mean_/scale_ arrays):
-    joblib.dump(scaler, "train_scaler.joblib")
-
-
-# -- Definitions of the models --
-def define_modelCGCN(hyperparams, config):
-    
-    if hyperparams == None:
-        model = CGCN(
+# # # # # # # # # # # # # # # # # # # # 
+# ---- Definitions of the models ---- #
+# # # # # # # # # # # # # # # # # # # #
+def define_modelCGCN(config):
+    model = CGCN(
             in_channels=config["in_channels"],
             num_CGCN_layers=config["cgcn_specific"]["num_CGCN_layers"],
             u=config["cgcn_specific"]["u"],
@@ -492,22 +412,11 @@ def define_modelCGCN(hyperparams, config):
             dropout=config["cgcn_specific"]["dropout"],
             num_nodes = config["num_nodes"],
         )
-    else:
-        # Required hyperparams content: num_CGCN_layers, dropout, u, Ks
-        model = CGCN(
-            in_channels=config["in_channels"],
-            num_CGCN_layers=hyperparams["num_CGCN_layers"],
-            u=hyperparams["hidden_channels"],
-            Ks=hyperparams["Ks"],
-            dropout=hyperparams["dropout"],
-            num_nodes = config["num_nodes"],
-        )
     
     return model
 
-def define_modelARMA(hyperparams, config):
-    if hyperparams == None:
-        model = GNNArma(
+def define_modelARMA(config):
+    model = GNNArma(
             in_channels=config["in_channels"], 
             num_ARMA_layers=config["arma_specific"]["num_ARMA_layers"],
             hidden_channels=config["arma_specific"]["hidden_channels"],
@@ -516,23 +425,11 @@ def define_modelARMA(hyperparams, config):
             dropout=config["arma_specific"]["dropout"],
             num_nodes=config["num_nodes"]
         )
-    else:
-        # Required hyperparams content: dropout, num_ARMA_layers, hidden_channels, num_stacks, num_layers
-        model = GNNArma(
-            in_channels=config["in_channels"], 
-            num_ARMA_layers=hyperparams["num_ARMA_layers"],
-            hidden_channels=hyperparams["hidden_channels"],
-            num_stacks=hyperparams["num_stacks"],
-            num_layers=hyperparams["num_layers"], 
-            dropout=hyperparams["dropout"],
-            num_nodes=config["num_nodes"]
-        )
     
     return model
 
-def define_modelTransformer(hyperparams, config):
-    if hyperparams == None:
-        model = GNNArmaTransformer(
+def define_modelACEOT(config):
+    model = GNNArmaTransformer(
             in_channels=config["in_channels"],
             num_ARMA_layers=config["transformer_specific"]["num_ARMA_layers"],
             hidden_channels=config["transformer_specific"]["hidden_channels"],
@@ -546,27 +443,11 @@ def define_modelTransformer(hyperparams, config):
             num_nodes=config["num_nodes"],
             leakyRelu_rate=config["transformer_specific"]["leakyRelu_rate"]
         )
-    else:
-        model = GNNArmaTransformer(
-            in_channels=config["in_channels"],
-            num_ARMA_layers=hyperparams["num_ARMA_layers"],
-            hidden_channels=hyperparams["hidden_channels"],
-            d_model_channels=hyperparams["d_model_channels"],
-            dim_feedforward = hyperparams["dim_feedforward"],
-            num_stacks=hyperparams["num_stacks"], 
-            num_layers=hyperparams["num_layers"],
-            transformer_heads=config["transformer_specific"]["transformer_heads"],
-            transformer_layers=hyperparams["transformer_layers"],
-            dropout=hyperparams["dropout"],
-            num_nodes=config["num_nodes"],
-            leakyRelu_rate=config["transformer_specific"]["leakyRelu_rate"]
-        )
     
     return model
 
-def define_modelCNN(hyperparams, config):
-    if hyperparams == None:
-        model = CNN(
+def define_modelCNN(config):
+    model = CNN(
             in_channels=config["in_channels"], 
             num_CNN_layers=config["cnn_specific"]["num_CNN_layers"],
             Ks=config["cnn_specific"]["Ks"],
@@ -575,69 +456,51 @@ def define_modelCNN(hyperparams, config):
             dropout=config["cnn_specific"]["dropout"],
             num_nodes=config["num_nodes"]
         )
-    else:
-        # Required hyperparams content: dropout, num_ARMA_layers, hidden_channels, num_stacks, num_layers
-        model = CNN(
-            in_channels=config["in_channels"], 
-            num_CNN_layers=hyperparams["num_CNN_layers"],
-            Ks=hyperparams["Ks"],
-            units=hyperparams["units"],
-            padding=hyperparams["padding"],
-            dropout=hyperparams["dropout"],
-            num_nodes=config["num_nodes"]
-        )
     
     return model
 
-def define_modelMLP(hyperparams, config):
-    if hyperparams == None:
-        model = MLP(
+def define_modelMLP(config):
+    model = MLP(
             in_channels=config["in_channels"], 
             num_MLP_layers=config["mlp_specific"]["num_MLP_layers"],
             units=config["mlp_specific"]["units"],
             dropout=config["mlp_specific"]["dropout"],
             num_nodes=config["num_nodes"]
         )
-    else:
-        # Required hyperparams content: dropout, num_ARMA_layers, hidden_channels, num_stacks, num_layers
-        model = MLP(
-            in_channels=config["in_channels"], 
-            num_MLP_layers=hyperparams["num_MLP_layers"],
-            units=hyperparams["units"],
-            dropout=hyperparams["dropout"],
-            num_nodes=config["num_nodes"]
-        )
     
     return model
 
-def define_modelLSTM(hyperparams, config):
-    if hyperparams == None:
-        model = LSTM(
+def define_modelLSTM(config):
+    model = LSTM(
             in_channels=config["in_channels"], 
             num_LSTM_layers=config["lstm_specific"]["num_LSTM_layers"],
             units=config["lstm_specific"]["units"],
             dropout=config["lstm_specific"]["dropout"],
             num_nodes=config["num_nodes"]
         )
-    else:
-        model = LSTM(
-            in_channels=config["in_channels"], 
-            num_LSTM_layers=hyperparams["num_LSTM_layers"],
-            units=hyperparams["units"],
-            dropout=hyperparams["dropout"],
-            num_nodes=config["num_nodes"]
-        )
-        
+    
     return model
 
-def define_modelEOTGMoE(hyperparams, config):
-    if hyperparams == None:
-        model = EOTGMoE(
+def define_modelLSTMscratch(config):
+    model = LSTM_scratch(
+            in_channels=config["in_channels"], 
+            num_LSTM_layers=config["lstm_specific"]["num_LSTM_layers"],
+            units=config["lstm_specific"]["units"],
+            dropout=config["lstm_specific"]["dropout"],
+            num_nodes=config["num_nodes"]
+        )
+    
+    return model
+
+def define_modelEOTGMoE(config):
+    model = EOTGMoE(
             MoE_type = config["eotgmoe_specific"]["MoE_type"],
+            model_type = config["eotgmoe_specific"]["model_type"],
             G=config["eotgmoe_specific"]["G"],
             in_channels=config["in_channels"], 
             d_model=config["eotgmoe_specific"]["d_model"],
             d_router=config["eotgmoe_specific"]["d_router"],
+            hidden_channels=config["eotgmoe_specific"]["hidden_channels"],
             num_head=config["eotgmoe_specific"]["num_head"],
             dropout=config["eotgmoe_specific"]["dropout"],
             bias=True, 
@@ -646,28 +509,9 @@ def define_modelEOTGMoE(hyperparams, config):
             leakyRelu_rate=config["eotgmoe_specific"]["leakyRelu_rate"], 
             CGCN_config=config["eotgmoe_specific"]["CGCN_config"], 
             ARMAConv_config=config["eotgmoe_specific"]["ARMAConv_config"],
+            LSTM_config=config["eotgmoe_specific"]["LSTM_config"],
             pretrained_MoE_config=config["eotgmoe_specific"]["pretrained_MoE_config"],
-            
-            router_entropy_weight=config["eotgmoe_specific"]["router_entropy_weight"],
-            router_z_loss_weight=config["eotgmoe_specific"]["router_z_loss_weight"],
-            router_temperature=config["eotgmoe_specific"]["router_temperature"],
-        )
-    else:
-        model = EOTGMoE(
-            MoE_type = config["eotgmoe_specific"]["MoE_type"],
-            G=config["eotgmoe_specific"]["G"],
-            in_channels=config["in_channels"], 
-            d_model=config["eotgmoe_specific"]["d_model"],
-            d_router=hyperparams["d_ffn"],
-            num_head=hyperparams["transformer_heads"],
-            dropout=hyperparams["dropout"],
-            bias=True, 
-            num_nodes=config["num_nodes"],
-            numEOTGMoE_layers=hyperparams["numEOTGMoE_layers"], 
-            leakyRelu_rate=config["eotgmoe_specific"]["leakyRelu_rate"], 
-            CGCN_config=config["eotgmoe_specific"]["CGCN_config"], 
-            ARMAConv_config=config["eotgmoe_specific"]["ARMAConv_config"],
-            pretrained_MoE_config=config["eotgmoe_specific"]["pretrained_MoE_config"],
+            seq_length=config["seq_length"], 
             
             router_entropy_weight=config["eotgmoe_specific"]["router_entropy_weight"],
             router_z_loss_weight=config["eotgmoe_specific"]["router_z_loss_weight"],
@@ -676,104 +520,70 @@ def define_modelEOTGMoE(hyperparams, config):
     
     return model
 
-def define_modelEOTGMoE_ARMAConv(hyperparams, config):
-    if hyperparams == None:
-        model = GNNArma_expert(
-            G=config["eotgmoe_specific"]["G"],
+def define_modelGATv2(config):
+    model = GATv2(
             in_channels=config["in_channels"], 
-            num_nodes=config["num_nodes"],
-            num_ARMA_layers=config["eotgmoe_specific"]["ARMAConv_config"]["num_ARMA_layers"],
-            hidden_channels=config["eotgmoe_specific"]["ARMAConv_config"]["hidden_channels"],
-            d_model=config["eotgmoe_specific"]["d_model"], 
-            num_stacks=config["eotgmoe_specific"]["ARMAConv_config"]["num_stacks"], 
-            num_layers=config["eotgmoe_specific"]["ARMAConv_config"]["num_layers"], 
-            dropout=config["eotgmoe_specific"]["dropout"], 
-            leakyRelu_rate=config["eotgmoe_specific"]["leakyRelu_rate"],
-        )
-        
-    else:
-        model = GNNArma_expert(
-            G=config["eotgmoe_specific"]["G"],
-            in_channels=config["in_channels"], 
-            num_nodes=config["num_nodes"],
-            num_ARMA_layers=hyperparams["num_ARMA_layers"],
-            hidden_channels=hyperparams["hidden_channels"],
-            d_model=config["eotgmoe_specific"]["d_model"], 
-            num_stacks=hyperparams["num_stacks"], 
-            num_layers=hyperparams["num_layers"], 
-            dropout=hyperparams["dropout"], 
-            leakyRelu_rate=config["eotgmoe_specific"]["leakyRelu_rate"],
+            num_GAT_layers=config["gatv2_specific"]["num_GAT_layers"],
+            hidden_channels=config["gatv2_specific"]["hidden_channels"],
+            num_heads=config["gatv2_specific"]["num_heads"],
+            dropout=config["gatv2_specific"]["dropout"],
+            num_nodes=config["num_nodes"]
         )
     
     return model
 
-def define_modelEOTGMoE_CGCN(hyperparams, config):
-    if hyperparams == None:
-        model = CGCN_expert(
-            G=config["eotgmoe_specific"]["G"],
+def define_modelGCN(config):
+    model = GCN(
             in_channels=config["in_channels"], 
-            num_nodes=config["num_nodes"],
-            num_CGCN_layers=config["eotgmoe_specific"]["CGCN_config"]["num_CGCN_layers"], 
-            d_model=config["eotgmoe_specific"]["d_model"], 
-            hidden_channels=config["eotgmoe_specific"]["CGCN_config"]["hidden_channels"], 
-            Ks=config["eotgmoe_specific"]["CGCN_config"]["Ks"], 
-            dropout=config["eotgmoe_specific"]["dropout"], 
-            leakyRelu_rate=config["eotgmoe_specific"]["leakyRelu_rate"] 
-        )
-    else:
-        model = CGCN_expert(
-            G=config["eotgmoe_specific"]["G"],
-            in_channels=config["in_channels"], 
-            num_nodes=config["num_nodes"],
-            num_CGCN_layers=hyperparams["num_CGCN_layers"], 
-            d_model=config["eotgmoe_specific"]["d_model"], 
-            hidden_channels=hyperparams["hidden_channels"], 
-            Ks=hyperparams["Ks"], 
-            dropout=hyperparams["dropout"], 
-            leakyRelu_rate=config["eotgmoe_specific"]["leakyRelu_rate"] 
+            num_GCN_layers=config["gcn_specific"]["num_GCN_layers"],
+            hidden_channels=config["gcn_specific"]["hidden_channels"],
+            dropout=config["gcn_specific"]["dropout"],
+            num_nodes=config["num_nodes"]
         )
     
     return model
 
-def define_modelEOTGMoE_LSTM(hyperparams, config):
-    if hyperparams == None:
-        model = LSTM_expert(
-            G=config["eotgmoe_specific"]["G"],
+def define_modelTGAT(config):
+    model = TGAT(
             in_channels=config["in_channels"], 
+            num_TGAT_layers=config["tgat_specific"]["num_TGAT_layers"],
+            batch_size=config["batch_size"],
+            hidden_channels=config["tgat_specific"]["hidden_channels"],
+            num_heads=config["tgat_specific"]["num_heads"],
+            dropout=config["tgat_specific"]["dropout"],
             num_nodes=config["num_nodes"],
-            num_LSTM_layers=config["eotgmoe_specific"]["LSTM_config"]["num_LSTM_layers"], 
-            d_model=config["eotgmoe_specific"]["d_model"], 
-            hidden_channels=config["eotgmoe_specific"]["LSTM_config"]["hidden_channels"], 
-            dropout=config["eotgmoe_specific"]["dropout"], 
-        )
-    else:
-        model = LSTM_expert(
-            G=config["eotgmoe_specific"]["G"],
-            in_channels=config["in_channels"], 
-            num_nodes=config["num_nodes"],
-            num_LSTM_layers=hyperparams["num_LSTM_layers"], 
-            d_model=config["eotgmoe_specific"]["d_model"], 
-            hidden_channels=hyperparams["hidden_channels"], 
-            dropout=hyperparams["dropout"], 
         )
     
     return model
 
-# -- Training & evaluation functions --
-def train_epoch(model, optimizer, epoch, train_loader, criterion, 
-                scheduler, config, device, autocast, use_amp, scaler):
+def define_modelT_PITGAT(config):
+    model = T_PITGAT(
+            in_channels=config["in_channels"], 
+            num_TGAT_layers=config["t_pitgat_specific"]["num_TGAT_layers"],
+            batch_size=config["batch_size"],
+            hidden_channels=config["t_pitgat_specific"]["hidden_channels"],
+            tgat_num_heads=config["t_pitgat_specific"]["tgat_num_heads"],
+            cross_trans_num_heads=config["t_pitgat_specific"]["cross_trans_num_heads"],
+            dropout=config["t_pitgat_specific"]["dropout"],
+            num_nodes=config["num_nodes"],
+        )
+    
+    return model
+
+# # # # # # # # # # # # # # # # # # # # # # #
+# ---- Training & evaluation functions ---- #
+# # # # # # # # # # # # # # # # # # # # # # #
+def train_epoch(model, optimizer, accum_steps, train_loader, criterion, 
+                scheduler, config, device, autocast, use_amp, scaler, physics_loss_influence):
     # Turn on the training mode
     model.train()
-
-    # derive accumulation from config
-    accum_steps = max(1, config["accumulated_batch_size"] // config["batch_size"])
 
     total_loss = torch.zeros((), device=device)  # stays on GPU
     
     # for MoE model only, MoE epoch stats
     moe_aux_total = torch.zeros((), device=device)
     expert_counts_epoch = None
-    if config["model_selected"] == 6:
+    if config["model_selected"] == 6 and not model.pretraining_flag:
         num_experts = len(model.list_of_experts.experts)
         expert_counts_epoch = torch.zeros(num_experts, device=device, dtype=torch.long)
 
@@ -781,12 +591,31 @@ def train_epoch(model, optimizer, epoch, train_loader, criterion,
 
     for step, batch in enumerate(train_loader):
         batch = batch.to(device, non_blocking=True)
-
         with autocast(device_type=device.type, enabled=use_amp):
-            # logits
-            logits_nodes, logits_graph = model(
-                batch.x, batch.edge_index, weights=batch.edge_attr, batch=batch.batch
-            )
+            raw_loss = 0
+
+            # Logits
+            if(getattr(model, "physics_based", False)):
+                # With physics loss
+                logits_nodes, logits_graph, pq_hat = model(
+                    x=batch.x, edge_index=batch.edge_index, weights=batch.edge_attr, batch=batch.batch
+                )
+                # [NOTE] - P and Q in the final dataset are in p.u., output of the model is expected to be in MW and MVAr
+                #           Becasue P and Q in the initial dataset are also in the pandapower units, that is, in MW and MVAr
+                p_hat = pq_hat[:, :, 0].reshape(-1) # [B*N]
+                q_hat = pq_hat[:, :, 1].reshape(-1) # [B*N]
+                loss_phys = (
+                    F.huber_loss(p_hat.float(), batch.p_true.float()) +
+                    F.huber_loss(q_hat.float(), batch.q_true.float())
+                )
+                raw_loss += physics_loss_influence * loss_phys
+                #print(f"Original physics loss: {loss_phys}, weighted loss: {raw_loss}")
+            else:
+                # Regular
+                logits_nodes, logits_graph = model(
+                    x=batch.x, edge_index=batch.edge_index, weights=batch.edge_attr, batch=batch.batch,
+                )
+
             # normalize shapes
             logits_nodes = logits_nodes.reshape(-1)
             targets_nodes = batch.y.to(logits_nodes.dtype)
@@ -799,12 +628,13 @@ def train_epoch(model, optimizer, epoch, train_loader, criterion,
             )
 
             # raw loss for logging (node + graph losses)
-            raw_loss = criterion(logits_nodes, targets_nodes) + 0.5*loss_graph
+            raw_loss += criterion(logits_nodes, targets_nodes) + 0.25*loss_graph
+            #print(f"Final loss: {raw_loss}")
             
             # for MoE model only, add MoE auxiliary loss (router regularization)
             if config.get("model_selected", None) == 6 and hasattr(model, "moe_aux_loss"):
                 if model.moe_aux_loss is not None:
-                    raw_loss = raw_loss + model.moe_aux_loss
+                    raw_loss += model.moe_aux_loss
 
         # accumulate loss for logging
         total_loss += raw_loss.detach()
@@ -856,58 +686,56 @@ def train_epoch(model, optimizer, epoch, train_loader, criterion,
 
 def validate(model, valid_loader, criterion, config, device):
     model.eval()
-
     eps = 1e-12 # needed for efficient prevention of the division by zero
-    n_batches = len(valid_loader)
     num_nodes = config["num_nodes"]
 
-    total_loss = torch.zeros((), device=device)
-
     # SW counters
-    F1_95_SW = torch.zeros((), device=device, dtype=torch.long)
-    F1_5_SW  = torch.zeros((), device=device, dtype=torch.long)
+    total_loss = torch.zeros((), device=device)
     localization_acc = torch.zeros((), device=device, dtype=torch.long)
-    detection_acc    = torch.zeros((), device=device, dtype=torch.long)
-
-    # NW streaming confusion per bus
-    TP_b = torch.zeros(num_nodes, device=device, dtype=torch.long)
-    FP_b = torch.zeros(num_nodes, device=device, dtype=torch.long)
-    FN_b = torch.zeros(num_nodes, device=device, dtype=torch.long)
+    detection_acc = torch.zeros((), device=device, dtype=torch.long)
+    sum_f1_sw = torch.zeros((), device=device, dtype=torch.float32)
+    attacked_count = torch.zeros((), device=device, dtype=torch.long)
 
     # Graph-level confusion
     gTP = torch.zeros((), device=device, dtype=torch.long)
     gFP = torch.zeros((), device=device, dtype=torch.long)
     gFN = torch.zeros((), device=device, dtype=torch.long)
     gTN = torch.zeros((), device=device, dtype=torch.long)
+    
+    # Final denominator
+    total_graphs = 0
 
     with torch.inference_mode():
         for batch in valid_loader:
             batch = batch.to(device, non_blocking=True)
-            
             logits_nodes, logits_graph = model(
-                batch.x, batch.edge_index, weights=batch.edge_attr, batch=batch.batch
+                x=batch.x, edge_index=batch.edge_index, weights=batch.edge_attr, batch=batch.batch,
             )
-            logits_nodes = logits_nodes.reshape(-1)   # [num_nodes]
-            logits_graph = logits_graph.reshape(-1)   # [B] (usually 1)
-            
-            targets_nodes = batch.y.to(logits_nodes.dtype)
-
-            targets_graph_float = batch.y_graph.reshape(-1).to(logits_graph.dtype)
-            targets_graph_bool = batch.y_graph.reshape(-1).to(torch.bool)
+    
+            B = batch.num_graphs
+            total_graphs += B # Last batch might have different size
+            logits_nodes = logits_nodes.view(B, num_nodes)
+            logits_graph = logits_graph.view(B)
+    
+            targets_nodes = batch.y.view(B, num_nodes).to(logits_nodes.dtype)
+            targets_graph_float = batch.y_graph.view(B).to(logits_graph.dtype)
+            targets_graph_bool = batch.y_graph.view(B).to(torch.bool)
             
             loss_graph = F.binary_cross_entropy_with_logits(
                 logits_graph.float(),
                 targets_graph_float.float()
             )
             
-            total_loss += criterion(logits_nodes, targets_nodes) + 0.5 * loss_graph
-            
+            # average batch loss, weighted by B so final mean is per-graph
+            batch_loss = criterion(logits_nodes, targets_nodes) + 0.5 * loss_graph
+            total_loss += batch_loss.detach() * B
+
             # Threshold logits directly (BCEWithLogitsLoss)
             pred_nodes = (logits_nodes > 0)
             pred_graph = (logits_graph > 0)
             
             # Graph metrics
-            detection_acc += (pred_graph == targets_graph_bool).all().long()
+            detection_acc += (pred_graph == targets_graph_bool).sum()
             gTP += (pred_graph &  targets_graph_bool).sum()
             gFP += (pred_graph & ~targets_graph_bool).sum()
             gFN += (~pred_graph &  targets_graph_bool).sum()
@@ -915,45 +743,27 @@ def validate(model, valid_loader, criterion, config, device):
 
             # Sample-wise SW metrics
             t_nodes_b = targets_nodes.to(torch.bool)
-            TP = (pred_nodes &  t_nodes_b).sum()
-            FP = (pred_nodes & ~t_nodes_b).sum()
-            FN = (~pred_nodes &  t_nodes_b).sum()
+
+            TP = (pred_nodes &  t_nodes_b).sum(dim=1)
+            FP = (pred_nodes & ~t_nodes_b).sum(dim=1)
+            FN = (~pred_nodes &  t_nodes_b).sum(dim=1)
 
             precision = TP.float() / (TP.float() + FP.float() + eps)
-            recall    = TP.float() / (TP.float() + FN.float() + eps)
-            f1        = 2 * precision * recall / (precision + recall + eps)
+            recall = TP.float() / (TP.float() + FN.float() + eps)
+            f1 = 2 * precision * recall / (precision + recall + eps)
 
-            # no-attack case: F1 = 1 only if all zeros predicted
-            no_attack = (~t_nodes_b).all()
-            perfect_zero = (pred_nodes.sum() == 0).float()
-            temp_F1_SW = torch.where(no_attack, perfect_zero, f1)
+            # No-attack case: F1 = 1 only if all zeros predicted
+            no_attack_mask = (~t_nodes_b).all(dim=1)
+            attacked_mask = ~no_attack_mask
+            attacked_count += attacked_mask.sum()
 
-            # strict match for attack samples; for no-attack, perfect_zero already used
-            strict_match = (pred_nodes == t_nodes_b).all().long()
-            localization_acc += torch.where(no_attack, (perfect_zero > 0).long(), strict_match)
+            perfect_zero = (pred_nodes.sum(dim=1) == 0).float()
+            temp_F1_SW = torch.where(no_attack_mask, perfect_zero, f1)
+            sum_f1_sw += temp_F1_SW.sum()
 
-            F1_95_SW += (temp_F1_SW >= 0.95).long()
-            F1_5_SW  += (temp_F1_SW <= 0.05).long()
-
-            # Stream per-bus
-            TP_b += (pred_nodes &  t_nodes_b).long()
-            FP_b += (pred_nodes & ~t_nodes_b).long()
-            FN_b += (~pred_nodes &  t_nodes_b).long()
-
-    # NW aggregation
-    never_attacked = (TP_b == 0) & (FN_b == 0)
-    F1_95_NW = (never_attacked & (FP_b == 0)).sum()
-    F1_5_NW  = (never_attacked & (FP_b > 0)).sum()
-
-    attacked = ~never_attacked
-    if attacked.any():
-        p_b = TP_b[attacked].float() / (TP_b[attacked] + FP_b[attacked] + eps)
-        r_b = TP_b[attacked].float() / (TP_b[attacked] + FN_b[attacked] + eps)
-        f1_b = 2 * p_b * r_b / (p_b + r_b + eps)
-        
-        F1_95_NW += (f1_b >= 0.95).long().sum()
-        F1_5_NW  += (f1_b <= 0.05).long().sum()
-
+            # Strict match for attack samples; for no-attack, perfect_zero already used
+            strict_match = (pred_nodes == t_nodes_b).all(dim=1).long()
+            localization_acc += strict_match[attacked_mask].sum()
 
     # Graph detection metrics
     det_FA     = gFP.float() / (gFP + gTN + eps)
@@ -965,14 +775,12 @@ def validate(model, valid_loader, criterion, config, device):
         det_recall.item(),
         det_FA.item(),
         det_F1.item(),
-        (F1_95_SW.float() / n_batches).item(),
-        (F1_5_SW.float()  / n_batches).item(),
-        (F1_95_NW.float() / num_nodes).item(),
-        (F1_5_NW.float()  / num_nodes).item(),
-        (localization_acc.float() / n_batches).item(),
-        (detection_acc.float()   / n_batches).item(),
-        (total_loss / n_batches).item(),
+        (localization_acc.float() / (attacked_count + eps)).item(),
+        (detection_acc.float()   / total_graphs).item(),
+        (total_loss / total_graphs).item(),
+        (sum_f1_sw.float() / total_graphs).item()
     )
+
 
 # # # # # # # # # # # # # # # #
 # ---- Private functions ---- #

@@ -3,7 +3,7 @@ import glob
 from collections import deque
 from sklearn.ensemble import IsolationForest
 from sklearn.preprocessing import StandardScaler
-from t_sne import tsne
+from plots.t_sne import tsne
 import shutil
 import os
 import sys # TODO: delete after debugging

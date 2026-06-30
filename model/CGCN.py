@@ -2,7 +2,6 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch_geometric.nn import ChebConv
-from torch_geometric.utils import to_dense_batch
 
 
 class CGCN(nn.Module):
@@ -45,7 +44,7 @@ class CGCN(nn.Module):
         
         self.classifier  = nn.Linear(u, 1) # Transforms each node's into a single feature node
 
-    def forward(self, x, edge_index, weights, batch): 
+    def forward(self, x, edge_index, weights, **kwargs): 
         # Dynamically go over each ChebConv with layerNorm added after every 2nd chebConv
         for idx, chebConv in enumerate(self.chebConvs):
             x = chebConv(x, edge_index, weights)
@@ -60,8 +59,9 @@ class CGCN(nn.Module):
             #if not torch.isfinite(x).all():
             #    raise ValueError(f"Layer#{idx} output NaNs/Infs")
         
-        # from [total_nodes, u] → [batch_size, num_nodes, u]
-        x, mask = to_dense_batch(x, batch, max_num_nodes=self.num_nodes)
+        # from [total_nodes, u] -> [batch_size, num_nodes, u]
+        B = x.size(0) // self.num_nodes
+        x = x.view(B, self.num_nodes, x.size(-1))
         
         # Classification logits per node (Localizing an attack)
         logits_nodes = self.classifier(x).squeeze(-1)              # [batch_size, num_nodes]
@@ -70,7 +70,7 @@ class CGCN(nn.Module):
         #    raise ValueError("Classifier output NaNs/Infs")
         
         # Classification logits per graph (Identifying an attack): max over valid nodes only (mask padded nodes)
-        logits_graph = logits_nodes.masked_fill(~mask, float('-inf')).max(dim=1).values
+        logits_graph = logits_nodes.max(dim=1).values
         
 
         return logits_nodes, logits_graph

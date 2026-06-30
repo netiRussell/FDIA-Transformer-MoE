@@ -1,11 +1,13 @@
 import torch
 import torch.nn as nn
 from torch_geometric.nn import ARMAConv, ChebConv
-from .encoder_only_transformer_components import compute_rw_diffusion_bias_from_nx, ProjectionWithLapPE
+from .encoder_only_transformer_components import compute_rw_diffusion_bias_from_nx, ProjectionWithLapPE, ProjectionWithLapPETemporal
 from .encoder_only_transformer_hard import TransformerEncoderGMoEHard
 from .encoder_only_transformer_soft import TransformerEncoderGMoESoft
-
-    
+from .encoder_only_transformer_singleOperator import TransformerEncoderSingleOperator
+from .LSTM_scratch import LSTM_scratch
+from .LSTM_expert import LSTM_expert
+from .BiLSTM_expert import BiLSTM_expert
 
 class CGCN(nn.Module):
     """
@@ -14,7 +16,9 @@ class CGCN(nn.Module):
     def __init__(self, num_CGCN_layers, d_model, hidden_channels, 
                  Ks, dropout=0.1, leakyRelu_rate=0.1 ):
         super(CGCN, self).__init__()
-        
+        # Temporal operator flag
+        self.is_temporal_expert = False
+
         # Chebuchev Conv layers (Dynamic definition)
         self.chebConvs = nn.ModuleList()
         for index in range(num_CGCN_layers):
@@ -37,7 +41,7 @@ class CGCN(nn.Module):
         # Activation functions
         self.leakyRelu = nn.LeakyReLU(leakyRelu_rate)
 
-    def forward(self, x, edge_index, weights): 
+    def forward(self, x, edge_index, weights, batch, moe_score): 
         # Dynamically go over each ChebConv with layerNorm added after every 2nd chebConv
         for idx, chebConv in enumerate(self.chebConvs):
             x = chebConv(x, edge_index, weights)
@@ -61,6 +65,8 @@ class GNNArma(nn.Module):
     def __init__(self, num_ARMA_layers, hidden_channels, d_model_channels, 
                  num_stacks=3, num_layers=2, dropout=0.3, leakyRelu_rate=0.1):
         super(GNNArma, self).__init__()
+        # Temporal operator flag
+        self.is_temporal_expert = False
         
         # ARMA convolutional graph layers (Dynamic definition)
         self.ARMAconvs = nn.ModuleList()
@@ -84,7 +90,7 @@ class GNNArma(nn.Module):
         # Activation functions
         self.leakyRelu = nn.LeakyReLU(leakyRelu_rate)
 
-    def forward(self, x, edge_index, weights):
+    def forward(self, x, edge_index, weights, batch, moe_score):
         # Dynamically go over each ArmaConv with layerNorm added after every 2nd ArmaConv
         for idx, ARMALayer in enumerate(self.ARMAconvs):
             x = ARMALayer(x, edge_index, weights)
@@ -107,101 +113,225 @@ class Experts(nn.Module):
         super().__init__()
         self.experts = nn.ModuleList(experts)
 
-    def forward(self, x, edge_index, weights, expert_idx: int):
+    def forward(self, x, x_temporal, edge_index, weights, expert_idx: int, moe_score):
         # expert_idx can be int or a 0-dim tensor
         if torch.is_tensor(expert_idx):
             expert_idx = int(expert_idx.item())
-            
-        return self.experts[expert_idx](x, edge_index, weights)
+        
+        # Check if this expert has a temporal operator
+        if self.experts[expert_idx].is_temporal_expert:
+            return self.experts[expert_idx](x_temporal, edge_index, weights, None, moe_score=moe_score)
+        else:
+            return self.experts[expert_idx](x, edge_index, weights, None, moe_score=moe_score)
+
 
 # Final model: Ecnoder-only Transformer that utilizes Graph&sparse Mixture of Experts
 class EOTGMoE(nn.Module):
-    # TODO: try soft MoE
-    # TODO: try applying an MLP to att_normalized before passing the updated features to the experts
-    # TODO: try the expert can start with the initial features + learnable scaler * computed so far features
-    # TODO: try node identity embeddings in the ProjectionWithLapPE class
-    def __init__(self, MoE_type, G, in_channels, d_model, d_router, num_head, dropout=0.1, 
+    def __init__(self, MoE_type, model_type, G, in_channels, d_model, d_router, hidden_channels, num_head, dropout=0.1, 
                  bias=True, num_nodes=118, numEOTGMoE_layers=1, leakyRelu_rate=0.1, 
-                 CGCN_config=None, ARMAConv_config=None, pretrained_MoE_config={"apply": False}, 
-                 router_entropy_weight=0.0, router_z_loss_weight=0.0, router_temperature=1.0):
+                 CGCN_config=None, ARMAConv_config=None, LSTM_config=None, pretrained_MoE_config={"apply": False}, 
+                 seq_length=3, router_entropy_weight=0.0, router_z_loss_weight=0.0, router_temperature=1.0):
         super().__init__()
         
         ## Properties
         self.numEOTGMoE_layers = numEOTGMoE_layers
         self.num_nodes = num_nodes
-        
-        ## Embeddings inside the model
-        self.LapPE = ProjectionWithLapPE( in_channels, d_model, dropout=dropout, 
-                                         num_nodes=num_nodes, G=G)
+        self.has_temporal_expert = False
+        self.seq_length = seq_length
 
         ## Precompute diffusion bias once
         diffusion_bias = compute_rw_diffusion_bias_from_nx( G, num_nodes=num_nodes )
         
+        if sum([
+            pretrained_MoE_config["pretrainARMA"],
+            pretrained_MoE_config["pretrainCGCN"],
+            pretrained_MoE_config["pretrainLSTM"],
+            pretrained_MoE_config["applyARMA_CGCN"],
+            pretrained_MoE_config["applyARMA_LSTM"],
+        ]) > 1:
+            raise RuntimeError("Only one pretraining/apply mode can be active at a time.")
+
         ## Define experts
-        if(pretrained_MoE_config["apply"] == True):
+        self.pretraining_flag = False
+        if(pretrained_MoE_config["pretrainARMA"] == True):
+            self.pretraining_flag = True
+            print("Pre-training ARMA")
+
+            # Model
+            expert = GNNArma(ARMAConv_config["num_ARMA_layers"], hidden_channels, 
+                            d_model, ARMAConv_config["num_stacks"], ARMAConv_config["num_layers"], 
+                            dropout, leakyRelu_rate)
+
+        elif(pretrained_MoE_config["pretrainCGCN"] == True):
+            self.pretraining_flag = True
+            print("Pre-training CGCN")
+
+            # Model
+            expert = CGCN(CGCN_config["num_CGCN_layers"], d_model, hidden_channels, 
+                           CGCN_config["Ks"], dropout, leakyRelu_rate)
+
+        elif(pretrained_MoE_config["pretrainLSTM"] == True):
+            self.pretraining_flag = True
+            self.has_temporal_expert = True 
+            print("Pre-training LSTM")
+
+            # Model
+            expert = None
+            raise RuntimeError("LSTM pre-training logic is to be implemented...")
+
+        elif(pretrained_MoE_config["applyARMA_CGCN"] == True):
             # [WARNING] - The pre-trained models must have the same dimensions for every parameter as
             # the experts used in EOTGMoE
-            print("Using pre-trained experts")
+            print("Using pre-trained ARMA&CGCN experts")
             
             # CGCN
-            expert1 = CGCN(CGCN_config["num_CGCN_layers"], d_model, CGCN_config["hidden_channels"], 
+            expert1 = CGCN(CGCN_config["num_CGCN_layers"], d_model, hidden_channels, 
                            CGCN_config["Ks"], dropout, leakyRelu_rate)
             checkpoint = torch.load(f"./saved_grads/{pretrained_MoE_config['CGCN_checkpoint_name']}.tar", weights_only=False)
-            missing_params, _ = expert1.load_state_dict(checkpoint['model_state_dict'], strict=False) # Classifier is not used in MoE ARMAConv and CGCN.
+            missing_params, _ = expert1.load_state_dict(checkpoint["expert_state_dict"], strict=True)
             if( missing_params ):
                 print("Missing parameters: ", missing_params)
                 raise RuntimeError("Missing parameters in the provided CGCN pre-trained set of weights")
             
-            # GNN ARMA / ARMAConv
-            expert2 = GNNArma(ARMAConv_config["num_ARMA_layers"], ARMAConv_config["hidden_channels"], 
+            # ARMAConv
+            expert2 = GNNArma(ARMAConv_config["num_ARMA_layers"], hidden_channels, 
                               d_model, ARMAConv_config["num_stacks"], ARMAConv_config["num_layers"], 
                               dropout, leakyRelu_rate)
             checkpoint = torch.load(f"./saved_grads/{pretrained_MoE_config['ARMAConv_checkpoint_name']}.tar", weights_only=False)
-            missing_params, _ = expert2.load_state_dict(checkpoint['model_state_dict'], strict=False) # Classifier is not used in MoE ARMAConv and CGCN.
+            missing_params, _ = expert2.load_state_dict(checkpoint["expert_state_dict"], strict=True)
             if( missing_params ):
                 print("Missing parameters: ", missing_params)
                 raise RuntimeError("Missing parameters in the provided ARMAConv pre-trained set of weights")
+
+        elif(pretrained_MoE_config["applyARMA_LSTM"] == True):
+            # [WARNING] - The pre-trained models must have the same dimensions for every parameter as
+            # the experts used in EOTGMoE
+            print("Using pre-trained ARMA&LSTM experts")
+            self.has_temporal_expert = True 
             
-        else:
-            # CGCN
-            assert CGCN_config is not None, "Provide the CGCN config"
-            expert1 = CGCN(CGCN_config["num_CGCN_layers"], d_model, CGCN_config["hidden_channels"], 
-                           CGCN_config["Ks"], dropout, leakyRelu_rate)
-            # GNN ARMA / ARMAConv
-            assert ARMAConv_config is not None, "Provide the ARMAConv config"
-            expert2 = GNNArma(ARMAConv_config["num_ARMA_layers"], ARMAConv_config["hidden_channels"], 
+            # LSTM
+            raise RuntimeError("LSTM is to be implemented...")
+
+            # ARMAConv
+            expert2 = GNNArma(ARMAConv_config["num_ARMA_layers"], hidden_channels, 
                               d_model, ARMAConv_config["num_stacks"], ARMAConv_config["num_layers"], 
                               dropout, leakyRelu_rate)
-        
-        self.list_of_experts = Experts([expert1, expert2])
+            checkpoint = torch.load(f"./saved_grads/{pretrained_MoE_config['ARMAConv_checkpoint_name']}.tar", weights_only=False)
+            missing_params, _ = expert2.load_state_dict(checkpoint["expert_state_dict"], strict=True)
+            if( missing_params ):
+                print("Missing parameters: ", missing_params)
+                raise RuntimeError("Missing parameters in the provided ARMAConv pre-trained set of weights")
+
+        else:
+            if( model_type == 0):
+                print("ARMA and CGCN experts are chosen")
+
+                # CGCN
+                assert CGCN_config is not None, "Provide the CGCN config"
+                expert1 = CGCN(CGCN_config["num_CGCN_layers"], d_model, hidden_channels, 
+                            CGCN_config["Ks"], dropout, leakyRelu_rate)
+                # ARMAConv
+                assert ARMAConv_config is not None, "Provide the ARMAConv config"
+                expert2 = GNNArma(ARMAConv_config["num_ARMA_layers"], hidden_channels, 
+                                d_model, ARMAConv_config["num_stacks"], ARMAConv_config["num_layers"], 
+                                dropout, leakyRelu_rate)
+            elif( model_type == 1 ):
+                print("ARMA and regular LSTM experts are chosen")
+                self.has_temporal_expert = True 
+
+                # Regular LSTM
+                assert LSTM_config is not None, "Provide the LSTM config"
+                expert1 = LSTM_scratch(d_model, LSTM_config["num_LSTM_layers"], hidden_channels,
+                                       d_model, dropout, num_nodes, seq_length) 
+
+                # ARMAConv
+                assert ARMAConv_config is not None, "Provide the ARMAConv config"
+                expert2 = GNNArma(ARMAConv_config["num_ARMA_layers"], hidden_channels, 
+                                d_model, ARMAConv_config["num_stacks"], ARMAConv_config["num_layers"], 
+                                dropout, leakyRelu_rate)
+            elif( model_type == 2 ):
+                print("ARMA and the proposed LSTM experts are chosen")
+                self.has_temporal_expert = True 
+
+                # proposed LSTM(affected by the MoE)
+                assert LSTM_config is not None, "Provide the LSTM config"
+                expert1 = LSTM_expert(d_model, LSTM_config["num_LSTM_layers"], hidden_channels,
+                                      d_model, dropout, num_nodes, seq_length) 
+
+                # ARMAConv
+                assert ARMAConv_config is not None, "Provide the ARMAConv config"
+                expert2 = GNNArma(ARMAConv_config["num_ARMA_layers"], hidden_channels, 
+                                d_model, ARMAConv_config["num_stacks"], ARMAConv_config["num_layers"], 
+                                dropout, leakyRelu_rate)
+            elif( model_type == 3 ):
+                print("ARMA and BiLSTM experts are chosen")
+                self.has_temporal_expert = True 
+
+                # proposed LSTM(affected by the MoE)
+                assert LSTM_config is not None, "Provide the LSTM config"
+                expert1 = BiLSTM_expert(d_model, LSTM_config["num_LSTM_layers"], hidden_channels,
+                                        d_model, dropout, num_nodes, seq_length) 
+
+                # ARMAConv
+                assert ARMAConv_config is not None, "Provide the ARMAConv config"
+                expert2 = GNNArma(ARMAConv_config["num_ARMA_layers"], hidden_channels, 
+                                d_model, ARMAConv_config["num_stacks"], ARMAConv_config["num_layers"], 
+                                dropout, leakyRelu_rate)
+            else:
+                raise RuntimeError("Incorrect EOTGMoE type is provided")
         
         ## The main model (Dynamic definition) 
-        self.layers = nn.ModuleList([
-            TransformerEncoderGMoEHard(
+        if(self.pretraining_flag):
+            # Single operator for pre-training
+            self.layers = nn.ModuleList([TransformerEncoderSingleOperator(
                 d_model=d_model,
                 d_router=d_router,
                 num_head=num_head,
                 dropout=dropout,
-                list_of_experts=self.list_of_experts,
+                expert=expert,
                 diffusion_bias=diffusion_bias,
                 router_entropy_weight=router_entropy_weight,
                 router_z_loss_weight=router_z_loss_weight,
                 router_temperature=router_temperature
-            ) for _ in range(self.numEOTGMoE_layers)
-        ]) if MoE_type == "hard" else nn.ModuleList([
-            TransformerEncoderGMoESoft(
-                d_model=d_model,
-                d_router=d_router,
-                num_head=num_head,
-                dropout=dropout,
-                list_of_experts=self.list_of_experts,
-                diffusion_bias=diffusion_bias,
-                router_entropy_weight=router_entropy_weight,
-                router_z_loss_weight=router_z_loss_weight,
-                router_temperature=router_temperature
-            ) for _ in range(self.numEOTGMoE_layers)
-        ])
-        
+            )])
+        else:
+            # Hard of Soft MoE routing
+            self.list_of_experts = Experts([expert1, expert2])
+
+            self.layers = nn.ModuleList([
+                TransformerEncoderGMoEHard(
+                    d_model=d_model,
+                    d_router=d_router,
+                    num_head=num_head,
+                    dropout=dropout,
+                    list_of_experts=self.list_of_experts,
+                    diffusion_bias=diffusion_bias,
+                    router_entropy_weight=router_entropy_weight,
+                    router_z_loss_weight=router_z_loss_weight,
+                    router_temperature=router_temperature
+                ) for _ in range(self.numEOTGMoE_layers)
+            ]) if MoE_type == "hard" else nn.ModuleList([
+                TransformerEncoderGMoESoft(
+                    d_model=d_model,
+                    d_router=d_router,
+                    num_head=num_head,
+                    dropout=dropout,
+                    list_of_experts=self.list_of_experts,
+                    diffusion_bias=diffusion_bias,
+                    router_entropy_weight=router_entropy_weight,
+                    router_z_loss_weight=router_z_loss_weight,
+                    router_temperature=router_temperature
+                ) for _ in range(self.numEOTGMoE_layers)
+            ])
+
+        ## Topological embeddings for the input
+        if( self.has_temporal_expert ):
+            self.LapPE = ProjectionWithLapPETemporal( in_channels, d_model, dropout=dropout, 
+                                                    num_nodes=num_nodes, G=G, seq_length=self.seq_length)
+        else:
+            self.LapPE = ProjectionWithLapPE( in_channels, d_model, dropout=dropout, 
+                                            num_nodes=num_nodes, G=G) 
+     
         ## Classifier
         self.classifier = nn.Linear(d_model, 1)
         
@@ -209,7 +339,7 @@ class EOTGMoE(nn.Module):
         self.final_ln = nn.LayerNorm(d_model)
 
     
-    def forward(self, x, edge_index, weights, batch):
+    def forward(self, x, edge_index, weights, **kwargs):
         """
         output of attentions is passed to FFN to make a router decision and as a resid connection along with 
         weighted adjacency matrix to the chosen expert as the initial values
@@ -219,20 +349,30 @@ class EOTGMoE(nn.Module):
         #    raise RuntimeError("Found NaN in inputs")
 
         # Get the batch size
-        current_batchSize = int(batch.max().item()) + 1
+        current_batchSize = x.shape[0] // self.num_nodes
         
         # Ensure flat node tensor matches B*N
-        assert x.size(0) == current_batchSize * self.num_nodes, \
-            f"x has {x.size(0)} nodes, expected {current_batchSize*self.num_nodes}"
+        #assert x.size(0) == current_batchSize * self.num_nodes, \
+            #f"x has {x.size(0)} nodes, expected {current_batchSize*self.num_nodes}"
         
-        # Reshape to (B, N, F)
-        x = x.view(current_batchSize, self.num_nodes, -1).contiguous()
+        # Reshape to (B, N, F) or (B, N, S, F) when a sequence is loaded in
+        if(self.has_temporal_expert):
+            x = x.view(current_batchSize, self.num_nodes, self.seq_length, -1).contiguous()
+        else:
+            x = x.view(current_batchSize, self.num_nodes, -1).contiguous()
         
         # Get topology-aware positional encoding
         x = self.LapPE(x)
+
+        # Save temporal data, if it exists, for the future use by the temporal experts
+        if(self.has_temporal_expert):
+            x_temporal = x
+            x = x[:, :, -1, :]
+        else:
+            x_temporal = None
         
         # Collect MoE stats only during training
-        if self.training:
+        if self.training and not self.pretraining_flag:
             self.moe_aux_loss = torch.zeros((), device=x.device, dtype=torch.float32)
             self.moe_expert_counts = torch.zeros(
                 len(self.list_of_experts.experts), device=x.device, dtype=torch.long
@@ -244,13 +384,13 @@ class EOTGMoE(nn.Module):
         # Pass through EOTGMoE layers
         for idx, layer in enumerate(self.layers):
             # Collect MoE stats only during training
-            if self.training:
-                x, aux, expert_id = layer(x, edge_index, weights, padding_mask=None, return_moe_aux=True)
+            if self.training and not self.pretraining_flag:
+                x, aux, expert_id = layer(x, x_temporal, edge_index, weights, padding_mask=None, return_moe_aux=True)
                 self.moe_aux_loss = self.moe_aux_loss + aux
                 ones = torch.ones_like(expert_id, dtype=self.moe_expert_counts.dtype)
                 self.moe_expert_counts.scatter_add_(0, expert_id, ones)
             else:
-                x = layer(x, edge_index, weights, padding_mask=None, return_moe_aux=False)
+                x = layer(x, x_temporal, edge_index, weights, padding_mask=None, return_moe_aux=False)
     
         # Classification logits per node (Localizing an attack)
         logits_nodes = self.classifier(x)

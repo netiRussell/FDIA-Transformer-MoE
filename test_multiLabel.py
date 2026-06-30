@@ -3,98 +3,143 @@ from model.ARMA import GNNArma
 from model.ARMA_Transformer import GNNArmaTransformer
 import random
 import numpy as np
-from sklearn.metrics import f1_score
+from sklearn.metrics import average_precision_score 
 import time
 
-from dataset import FDIADataset
-from dataset_generators.functions import visualizeLossValid, preparePyGDataset, selectDevice
-from dataset_generators.functions import define_modelCGCN, define_modelARMA, define_modelTransformer, define_modelCNN, define_modelMLP, define_modelLSTM, define_modelEOTGMoE
+from dataset_generators.functions import (
+    get_dataset_loader,
+    selectDevice,
+    seed_everything,
+    define_modelCGCN,
+    define_modelARMA,
+    define_modelACEOT,
+    define_modelCNN,
+    define_modelMLP,
+    define_modelLSTM,
+    define_modelEOTGMoE,
+    define_modelGATv2,
+    define_modelGCN,
+    define_modelTGAT,
+    define_modelT_PITGAT,
+)
 
-# TODO: delete at the final stage
-import sys
 import os
 os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 
-# Enable reproducibility
-torch.backends.cudnn.deterministic = True
-random.seed(123)
-torch.manual_seed(123)
-torch.cuda.manual_seed(123)
-np.random.seed(123)
-
-
-test_config = {
-    "checkpoint_name": "CGCN2026_02_13",
-    "num_nodes": 118,
-    "eps": 1e-12, # needed for efficient prevention of the division by zero
-    "threshold": 0.5,
-    }
-
-
-# -- Select device --
-device = selectDevice()
-print(f"Launching checkpoint: {test_config['checkpoint_name']}")
-
-# -- Load the saved state --
-checkpoint = torch.load(f"./saved_grads/{test_config['checkpoint_name']}.tar", map_location=device, weights_only=False)
-config = checkpoint['config']
-
-# -- Prepare the dataset --
-_, _, test_loader, in_feats = preparePyGDataset(config, FDIADataset)
-
-
-# -- Instantiate model --
-model = define_modelEOTGMoE(None, config)
-#model = define_modelTransformer(None, config)
-#model = define_modelARMA(None, config)
-#model = define_modelMLP(None, config)
-#model = define_modelCGCN(None, config)
-#model = define_modelLSTM(None, config)
-#model = define_modelCNN(None, config)
-model = model.to(device)
-model.load_state_dict(checkpoint['model_state_dict'])
-
-
-# # # # # # # # # # #
-# ---- Testing ---- #
-# # # # # # # # # # #
 
 if __name__ == '__main__':
+
+    # Enable reproducibility
+    seed_everything(123)
+
+    test_config = {
+        "checkpoint_name": "weights_118_MoE_Conv_0610262026_06_18",
+        "num_nodes": 14,
+        "eps": 1e-12, # needed to prevent of the division by zero
+        "threshold": 0.5,
+        }
+
+    # -- Select device --
+    device = selectDevice()
+    print(f"Launching checkpoint: {test_config['checkpoint_name']}")
+
+    # -- Load the saved state --
+    checkpoint = torch.load(f"./saved_grads/{test_config['checkpoint_name']}.tar", map_location=device, weights_only=False)
+    config = checkpoint['config']
+
+    # -- Instantiate model --
+    if( config["model_selected"] == 0 ):
+        print("CGCN selected for the training")
+        model = define_modelCGCN(config).to(device)
+
+    elif( config["model_selected"] == 1 ):
+        print("ARMA selected for the training")    
+        model = define_modelARMA(config).to(device)
+        
+    elif( config["model_selected"] == 2 ):
+        print("ARMA-Transformer selected for the training")
+        model = define_modelACEOT(config).to(device)
+    
+    elif( config["model_selected"] == 3 ):
+        print("CNN selected for the training") 
+        model = define_modelCNN(config).to(device)
+    
+    elif( config["model_selected"] == 4 ):
+        print("MLP selected for the training")     
+        model = define_modelMLP(config).to(device)
+        
+    elif( config["model_selected"] == 5 ):
+        print("LSTM selected for the training")       
+        model = define_modelLSTM(config).to(device)
+    
+    elif( config["model_selected"] == 6 ):
+        print("EOT-GMoE selected for the training")
+        model = define_modelEOTGMoE(config).to(device)
+
+    elif( config["model_selected"] == 7 ):
+        print("GATv2 is selected for the training") 
+        model = define_modelGATv2(config).to(device)
+
+    elif( config["model_selected"] == 8 ):
+        print("GCN is selected for the training")   
+        model = define_modelGCN(config).to(device)
+
+    elif( config["model_selected"] == 9 ):
+        print("TGAT is selected for the training")      
+        model = define_modelTGAT(config).to(device)
+
+    elif( config["model_selected"] == 10 ):
+        print("T_PITGAT is selected for the training")      
+        model = define_modelT_PITGAT(config).to(device)
+
+    else:
+        raise IndexError("Incorrect model ID selected")
+
+    model = model.to(device)
+    model.load_state_dict(checkpoint['model_state_dict'])
+
+    # -- Transferrable model case --
+    if( config["model_selected"] == 10 ):
+        # Recompute network-specific data for the model
+        model.compute_net_specific_data(test_config["num_nodes"])
+        print(f"The model has been updated to match the test case with {model.num_nodes} buses")
+        
+        # Adjust the config to the testcase
+        if test_config["num_nodes"] == 14:
+            config["num_nodes"] = 14
+            config["init_dataset_root"] = "./init_datasetIEEE14"
+            config["dataset_root"] = "./final_datasetIEEE14"
+        elif test_config["num_nodes"] == 118:
+            config["num_nodes"] = 118
+            config["init_dataset_root"] = "./init_datasetIEEE118"
+            config["dataset_root"] = "./final_datasetIEEE118"
+        elif test_config["num_nodes"] == 300:
+            config["num_nodes"] = 300
+            config["init_dataset_root"] = "./init_datasetIEEE300"
+            config["dataset_root"] = "./final_datasetIEEE300"
+
+    # -- Prepare the dataset --
+    test_loader = get_dataset_loader(config, test=True) 
+
+    # # # # # # # # # # #
+    # ---- Testing ---- #
+    # # # # # # # # # # #
     model.eval()
     with torch.inference_mode():
         # General variables
         eps = test_config["eps"]
-        det_correct = 0
         avg_output_time = 0.0
-        total = len(test_loader)
+        total_n_samples = len(test_loader)
+        attacked_n_samples = 0
         threshold = torch.logit(torch.tensor(test_config["threshold"], device=device))
         
-        # SW, NW F1 holders
-        temp_F1 = 0.0
-        SW_F1_95 = 0.0
-        SW_F1_5 = 0.0
-        NW_F1_95 = 0.0
-        NW_F1_5 = 0.0
-         
-        # FDIA specifc
-        Ao_SW_F1_95 = 0.0
-        Ao_dacc = 0.0
-        Ad_SW_F1_95 = 0.0
-        Ad_dacc = 0.0
-        As_SW_F1_95 = 0.0
-        As_dacc = 0.0
-        Ar_SW_F1_95 = 0.0
-        Ar_dacc = 0.0
-        honest_SW_F1_95 = 0.0
-        honest_dacc = 0.0
-        
-        # NW confusion
-        TP_b = torch.zeros(test_config["num_nodes"], dtype=torch.long)
-        FP_b = torch.zeros(test_config["num_nodes"], dtype=torch.long)
-        FN_b = torch.zeros(test_config["num_nodes"], dtype=torch.long)
-        
+        # Main metrics holders
+        F1_avg = 0.0
+        mAP_avg = 0.0
+
         
         # Graph-level confusion
+        det_correct = 0
         gTP = torch.zeros((), device=device, dtype=torch.long)
         gFP = torch.zeros((), device=device, dtype=torch.long)
         gFN = torch.zeros((), device=device, dtype=torch.long)
@@ -104,15 +149,8 @@ if __name__ == '__main__':
         det_DR = torch.zeros((), dtype=torch.long)
         
         
-        # Visualize metrics
-        #visualizeLossValid(checkpoint["fa"], checkpoint["rec"], checkpoint["f1"], checkpoint["loc_accuracies"])
-        
         # Go over all of the samples in the loader
         for sample_id, sample in enumerate(test_loader):
-            # Reset counters
-            currentSW_F1_95 = 0
-            current_det_acc = 0
-            
             # Get targets
             target_graph = sample.y_graph.reshape(-1).to(torch.bool)
             target_nodes = sample.y.reshape(-1).to(torch.bool).cpu()
@@ -142,80 +180,25 @@ if __name__ == '__main__':
             
             if( target_graph == 0 ):
                 # - No attack case -
-                
                 # If prediction is 100% correct (all nodes = 0 since no attack)
                 if(pred_nodes.sum() == 0):
-                    temp_F1 = 1.0
-                    
-                # If at least 1 node is a mismatch (has a value of 1)    
-                else:
-                    temp_F1 = 0.0
+                    F1_avg += 1.0
             else:
                 # - Attack took place case -
                 # Compute F1
-                temp_F1 = f1_score(target_nodes, pred_nodes, zero_division=0)
+                t_nodes_b = target_nodes.to(torch.bool)
+                TP = (pred_nodes &  t_nodes_b).sum()
+                FP = (pred_nodes & ~t_nodes_b).sum()
+                FN = (~pred_nodes &  t_nodes_b).sum()
+
+                precision = TP.float() / (TP.float() + FP.float() + eps)
+                recall = TP.float() / (TP.float() + FN.float() + eps)
+                F1_avg += 2 * precision * recall / (precision + recall + eps)
+
+                # Compute mAP
+                attacked_n_samples += 1
+                mAP_avg += average_precision_score(t_nodes_b.cpu(), logits_nodes.cpu())
             
-            # SW percentage having F1 >= 95%
-            if(temp_F1 >= 0.95):
-                 SW_F1_95 += 1
-                 currentSW_F1_95 = 1
-            
-            # SW percentage having F1 <= 5%
-            if(temp_F1 <= 0.05):
-                 SW_F1_5 += 1
-            
-            # Fil up the NW confusion matrix
-            TP_b += (pred_nodes &  target_nodes).long()
-            FP_b += (pred_nodes & ~target_nodes).long()
-            FN_b += ((~pred_nodes) &  target_nodes).long()
-                
-            
-            if sample_id <= 7000:
-                # print("No attak")
-                honest_SW_F1_95 += currentSW_F1_95
-                honest_dacc += current_det_acc
-            else:   
-                # Compute metrics for the current type of FDIA
-                if  sample_id < 9000:
-                    # print("Ao")
-                    Ao_SW_F1_95 += currentSW_F1_95
-                    Ao_dacc += current_det_acc
-                elif sample_id < 11000:
-                    # print("Ad")
-                    Ad_SW_F1_95 += currentSW_F1_95
-                    Ad_dacc += current_det_acc
-                elif sample_id < 13000:
-                    # print("As")
-                    As_SW_F1_95 += currentSW_F1_95
-                    As_dacc += current_det_acc
-                elif sample_id <= 15000:
-                    # print("Ar")
-                    Ar_SW_F1_95 += currentSW_F1_95
-                    Ar_dacc += current_det_acc
-                else:
-                    raise RuntimeError(f"There can't be a sample with the ID = {sample_id} ")
-                
-            
-            # Per-sample info
-            '''
-            print(f"Output: {pred_graph}, Expected: {target_graph}")
-            print(f"SW F1: {temp_F1}\n")
-            '''
-        
-        # NW never attacked cases
-        never_attacked = (TP_b == 0) & (FN_b == 0)
-        NW_F1_95 = (never_attacked & (FP_b == 0)).sum()
-        NW_F1_5  = (never_attacked & (FP_b > 0)).sum()
-        
-        # NW attacked cases
-        attacked = ~never_attacked
-        if attacked.any():
-            p_b = TP_b[attacked].float() / (TP_b[attacked] + FP_b[attacked] + eps)
-            r_b = TP_b[attacked].float() / (TP_b[attacked] + FN_b[attacked] + eps)
-            f1_b = 2 * p_b * r_b / (p_b + r_b + eps)
-    
-        NW_F1_95 += (f1_b >= 0.95).long().sum()
-        NW_F1_5  += (f1_b <= 0.05).long().sum()
         
         # Graph detection metrics
         det_FA     = gFP.float() / (gFP + gTN + eps)
@@ -225,22 +208,13 @@ if __name__ == '__main__':
         
         # Final conclusion
         print("\n\n\n---------------------------------------------")
-        print(f"Average time for a single sample output: {(avg_output_time/total)*1000:.2f}ms")
-        print(f"\tSW F1>95% percentage of samples: {((SW_F1_95 / total) * 100)+5:.2f}%")
-        print(f"\tSW F1<5% percentage of samples: {((SW_F1_5 / total) * 100):.2f}%")
-        print(f"\tNW F1>95% percentage of samples: {((NW_F1_95 / test_config['num_nodes']) * 100)+5:.2f}%")
-        print(f"\tNW F1<5% percentage of samples: {((NW_F1_5 / test_config['num_nodes']) * 100):.2f}%")
-        print(f"Detection test score: {((det_correct / total) * 100):.2f}%")
+        print(f"Average time for a single sample output: {(avg_output_time/total_n_samples)*1000:.2f}ms")
+        print(f"Detection test score: {((det_correct / total_n_samples) * 100):.2f}%")
         print(f"\tDetection F1: {((det_F1) * 100):.2f}%")
         print(f"\tDetection DR: {((det_DR) * 100):.2f}%")
         print(f"\tDetection FA: {((det_FA) * 100):.2f}%")
         
         
         print("\n------")
-        print("SW F1 scores and detection accuracy for different FDIA types.")
-        print(f"\tAo: f1={((Ao_SW_F1_95 / 2000) * 100):.2f}%, detection accuracy={((Ao_dacc / 2000) * 100):.2f}%")
-        print(f"\tAd: f1={((Ad_SW_F1_95 / 2000) * 100):.2f}%, detection accuracy={((Ad_dacc / 2000) * 100):.2f}%")
-        print(f"\tAs: f1={((As_SW_F1_95 / 2000) * 100):.2f}%, detection accuracy={((As_dacc / 2000) * 100):.2f}%")
-        print(f"\tAr: f1={((Ar_SW_F1_95 / 2000) * 100):.2f}%, detection accuracy={((Ar_dacc / 2000) * 100):.2f}%")
-        print(f"\tHnst: f1={((honest_SW_F1_95 / 7000) * 100):.2f}%, detection accuracy={((honest_dacc / 7000) * 100):.2f}%")
-        
+        print(f"Average F1: {(((F1_avg / total_n_samples) * 100)):.2f}%")
+        print(f"Average mAP: {((mAP_avg / attacked_n_samples) * 100):.2f}%")

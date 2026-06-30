@@ -55,19 +55,14 @@ class TransformerEncoderGMoESoft(nn.Module):
         # Dropout layer
         self.dropout = nn.Dropout(p=dropout)
 
-        # layer-normalization layer
+        # Layer-normalization layer
         self.LayerNorm_att = nn.LayerNorm(self.d_model)
-        self.LayerNorm_exp = nn.ModuleList([nn.LayerNorm(self.d_model) for _ in range(len(list_of_experts.experts))])
+        #self.LayerNorm_exp = nn.ModuleList([nn.LayerNorm(self.d_model) for _ in range(len(list_of_experts.experts))])
         self.LayerNorm_moe = nn.LayerNorm(self.d_model)
         
-        # Residual scaling (helps localization stability)
-        self.att_res_scale = nn.Parameter(torch.tensor(0.1))  # learns the importance of attention
-        self.moe_res_scale = nn.Parameter(torch.tensor(1.0))  # keeps experts strong
-
-        
-    def forward(self, embed_input, edge_index, weights, padding_mask=None, return_moe_aux=False):       
+    def forward(self, embed_input, embed_temporal, edge_index, weights, padding_mask=None, return_moe_aux=False):       
         eps = 1e-9
-        batch_size, seq_len, _ = embed_input.size()
+        batch_size, num_nodes, _ = embed_input.size()
         
         ## Self-attention 
         att_sublayer = self.att(sequence = embed_input, key_value_states = None, 
@@ -76,7 +71,7 @@ class TransformerEncoderGMoESoft(nn.Module):
         # Apply dropout before layer normalization for each sublayer
         att_sublayer = self.dropout(att_sublayer)
         # Layer normalization with scaled Residual connection from the original input
-        att_normalized = self.LayerNorm_att(embed_input + self.att_res_scale * att_sublayer)           # [batch_size, sequence_length, d_model]
+        att_normalized = self.LayerNorm_att(embed_input + att_sublayer)           # [batch_size, sequence_length, d_model]
         
         ## FFN as a router
         ffn_sublayer = self.ffn(att_normalized)                                   # [batch_size, sequence_length, d_model]
@@ -86,8 +81,8 @@ class TransformerEncoderGMoESoft(nn.Module):
         router_logits = ffn_sublayer.mean(dim=1).float()
         
         num_experts = len(self.list_of_experts.experts)
-        assert router_logits.shape[-1] == num_experts, \
-            f"Router logits last dim must be num_experts={num_experts}, got {router_logits.shape}"
+        #assert router_logits.shape[-1] == num_experts, \
+            #f"Router logits last dim must be num_experts={num_experts}, got {router_logits.shape}"
 
         # Temperature
         """
@@ -109,16 +104,36 @@ class TransformerEncoderGMoESoft(nn.Module):
         router_probs = F.softmax(router_logits, dim=-1)  # (B,E)
 
         # Flatten (B,N,d_model) -> (B*N,d_model)
-        x_flat = att_normalized.reshape(batch_size * seq_len, self.d_model)
-        
+        x_flat = att_normalized.reshape(batch_size * num_nodes, self.d_model)
+
+        # Optional temporal application
+        # Prepare temporal representation for LSTM experts
+        if embed_temporal is not None:
+            # shape: (B, N, S, d_model)
+            # Replace the last timestamp with the current layer representation
+            x_temp_flat = torch.cat([
+                    embed_temporal[:, :, :-1, :], # previous timestamps
+                    att_normalized.unsqueeze(2) # current timestamp
+                ], dim=2)
+            x_temp_flat = x_temp_flat.reshape(batch_size*num_nodes, embed_temporal.shape[2], self.d_model)
+        else:
+            x_temp_flat = None
+
+        # Expert application
         expert_out_sum = 0.0
         for e in range(num_experts):                                  # run both experts (E=2)
-            out_flat = self.list_of_experts(x_flat, edge_index, weights, expert_idx=e)
-            out_e    = out_flat.reshape(batch_size, seq_len, self.d_model)
-            out_e    = self.LayerNorm_exp[e](out_e)
-            w_e      = router_probs[:, e].reshape(batch_size, 1, 1)    # (B,1,1)
-            expert_out_sum = expert_out_sum + out_e * w_e
-        
+            moe_score = router_probs[:, e]
+            w_e = moe_score.reshape(batch_size, 1, 1) # (B,1,1)
+            if self.list_of_experts.experts[e].is_temporal_expert:
+                # LSTM requires flattened sequences: (B*N, S, D). 
+                # Therefore moe_score must also be expanded to B*N.
+                moe_score = moe_score.reshape(batch_size, 1)
+                moe_score = moe_score.repeat_interleave(num_nodes, dim=0)
+            else:
+                moe_score = w_e
+            out_flat = self.list_of_experts(x_flat, x_temp_flat, edge_index, weights, expert_idx=e, moe_score=moe_score)
+            out_e = out_flat.unflatten(0, (batch_size, num_nodes)) 
+            expert_out_sum = expert_out_sum + out_e * w_e 
         moe_out = expert_out_sum
         
         # Expert probs for logging
@@ -126,7 +141,7 @@ class TransformerEncoderGMoESoft(nn.Module):
 
         # Dropout + scaled residual + LN
         moe_out = self.dropout(moe_out)
-        final_out = self.LayerNorm_moe(att_normalized + self.moe_res_scale * moe_out)
+        final_out = self.LayerNorm_moe(att_normalized + moe_out)
 
         ## Aux losses
         avg_probs = router_probs.mean(dim=0)       # (E,) average over batch

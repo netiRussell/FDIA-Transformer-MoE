@@ -8,10 +8,20 @@ import numpy as np
 from concurrent.futures import ProcessPoolExecutor
 import itertools
 
+# Silence common pandas warnings (pandas doesn't like the way pandapower handles dataframes)
+import warnings
+import pandas as pd
+warnings.filterwarnings("ignore", category=FutureWarning)
+warnings.filterwarnings("ignore", category=pd.errors.PerformanceWarning)
+# Silence chained assignment warnings specifically
+pd.options.mode.chained_assignment = None
+
+
+
 config = {
-       'num_nodes': 300,
-       'init_dataset_path': "../init_datasetIEEE300",
-       'final_dataset_path': "../final_datasetIEEE300",
+       'num_nodes': 118,
+       'init_dataset_path': "../init_datasetIEEE118",
+       'final_dataset_path': "../final_datasetIEEE118",
        
        'generate_S': False,
        }
@@ -40,21 +50,72 @@ Doesn't do useful work, but is essential for voltage stability.
 Together, these loads determine the apparent power (S)
 """
 
-# TODO: delete after debugging is fully complete.
-import sys
 
-# Surpress the warnings:
-import logging
-import warnings
+# # # # # # # # # # # # #
+# -- Local functions -- #
+# # # # # # # # # # # # #
+def safe_std(value, relative=0.01, floor=1e-3):
+    return max(abs(float(value))*relative, floor)
 
-logging.getLogger("pandapower").setLevel(logging.WARNING)
-logging.getLogger().setLevel(logging.INFO)
-warnings.filterwarnings(
-    "ignore",
-    message="invalid value encountered in divide",
-    module="pandapower.pypower.dIbr_dV"
-)
-warnings.filterwarnings("ignore", category=RuntimeWarning)
+def apply_voltage_limits(net, vmin=0.9, vmax=1.1):
+    net.bus["min_vm_pu"] = vmin
+    net.bus["max_vm_pu"] = vmax
+    return net
+
+def build_fixed_data():
+    # -- Select network --
+    net = config["net_template"]
+
+    # -- Run the AC powerflow algorithm to generate the Y bus --
+    pp.runpp(net)
+
+    # -- Extract the Ybus graph representation --
+    Ybus = net._ppc['internal']['Ybus'].toarray()   # complex-valued
+    # Reorder rows/cols to match pandapower’s bus indexing
+    pd2ppc = net._pd2ppc_lookups['bus']
+    Ybus = Ybus[pd2ppc][:, pd2ppc]
+
+    W = np.abs(Ybus) # Get real values
+    np.fill_diagonal(W, 0) # Exclude node-wise self-looping
+
+    # Extract sparse edges
+    rows, cols = np.nonzero(W)
+    edge_indices = np.vstack([rows, cols])          # shape [2, E]
+    weights = W[rows, cols]                   # shape [E]
+
+    # -- Save the net structure as edge indices and correpsonding weights  --
+    np.save(f"{config['init_dataset_path']}/edge_indices", edge_indices)
+    np.save(f"{config['final_dataset_path']}/edge_indices", edge_indices)
+
+    np.save(f"{config['init_dataset_path']}/weights", weights)
+    np.save(f"{config['final_dataset_path']}/weights", weights)
+
+    # -- Turn the net into a graph --
+    G = pptop.create_nxgraph(
+        net,
+        respect_switches=False,
+        include_impedances=True,
+        calc_branch_impedances=True,
+        branch_impedance_unit="ohm"
+    )
+
+    # -- Sort the nodes to make sure node-order is consistent --
+    nodelist = sorted(G.nodes())
+
+    # -- Extract the weighted adjacency matrix -- 
+    W_mat = nx.to_numpy_array(G, nodelist=nodelist, weight="z_ohm")
+
+    # -- Collect direct neighbors of each node for the future use of BFS --
+    neighbors = [
+            list(np.nonzero(W_mat[i] != 0)[0])
+            for i in range(W_mat.shape[0])
+        ]
+
+    # -- Save direct neighbors of each node --
+    # (Saved as an object because of inconsistent neighbors[:, 1].shape)
+    np.save(f"{config['init_dataset_path']}/neighbors", np.array(neighbors, dtype=object))
+
+    return nodelist
 
 def scalerGenerator():
     # -- Scaler generation --
@@ -88,18 +149,6 @@ def scalerGenerator():
     # Save the final vector
     np.save("S.npy", norm_vec)
 
-# -- Initial Configurations --
-# Scaling coefficients
-k = 0.1
-sigma_s=0.03
-# Noise coefficient
-sigma_n = 0.01
-# Generate new S
-if(config["generate_S"]):
-    scalerGenerator()
-    print("New S has been generated")
-# Scaling vector
-S = np.load("S.npy")
 
 def run_psse(net, z, sigma_n, nodelist):
     # Clear old measurements
@@ -108,25 +157,25 @@ def run_psse(net, z, sigma_n, nodelist):
     # Load measurements
     for idx, bus in enumerate(nodelist):
         p, q, vm, va = z[idx]
-        create_measurement(net, "p", "bus", p, std_dev=abs(p)*sigma_n, element=bus)
-        create_measurement(net, "q", "bus", q, std_dev=abs(q)*sigma_n, element=bus)
-        create_measurement(net, "v", "bus", vm, std_dev=abs(vm)*sigma_n, element=bus)
-        create_measurement(net, "va", "bus", va, std_dev=abs(va)*sigma_n, element=bus)
+        create_measurement(net, "p", "bus", p, std_dev=safe_std(p, sigma_n), element=bus)
+        create_measurement(net, "q", "bus", q, std_dev=safe_std(q, sigma_n), element=bus)
+        create_measurement(net, "v", "bus", vm, std_dev=safe_std(vm, sigma_n), element=bus)
+        create_measurement(net, "va", "bus", va, std_dev=safe_std(va, sigma_n), element=bus)
 
     # Run WLS estimation
     # If it doesn't converge, skip this timestep
     try:
-        estimate(
+        success = estimate(
             net,
             algorithm="wls",
             init="flat",
             tolerance=1e-6,
-            maximum_iterations=20,
-            calculate_voltage_angles=True
+            maximum_iterations=30,
         )
-    except Exception as e:
-        #print(f"The estimation didn't converge! {e}")
+    except Exception:
         return None
+    if not success:
+        return None 
 
     # Build estimated feature matrix    
     cols = ["p_mw", "q_mvar", "vm_pu", "va_degree"]
@@ -142,14 +191,13 @@ def run_psse(net, z, sigma_n, nodelist):
     return x
 
 # Function for a single time-step generation
-def generate(net, S_t, G, nodelist, originals):
+def generate(net, S_t, nodelist, originals):
     # Generate the scale factor
     all_buses = np.unique(np.concatenate([originals["load_buses"], originals["gen_buses"]]))
     sfbus = np.random.normal(1 + k*S_t, sigma_s, size=len(all_buses))
-    # Bound sf within 0.7 and 1.3
-    sfbus = np.clip(sfbus, 0.7, 1.3)
+    # Bound sf within 0.8 and 1.3
+    sfbus = np.clip(sfbus, 0.8, 1.3)
     bus2sf = dict(zip(all_buses, sfbus))
-    
 
     # Scale the buses and generator
     load_sf = [bus2sf[b] for b in originals["load_buses"]]
@@ -166,37 +214,36 @@ def generate(net, S_t, G, nodelist, originals):
     try:
         pp.runpp(net, init="flat", max_iteration=25, tolerance_mva=1e-6)
     except Exception as e:
-        #print(f"The AC pf didn't converge! {e}")
+        #print(f"The AC pf didn't converge!")
         return None, None
-
-    # Copy bus‐measurements into node attributes
-    for b in G.nodes():
-        r = net.res_bus.loc[b]
-        G.nodes[b].update({
-            "p_mw":    r["p_mw"],
-            "q_mvar":  r["q_mvar"],
-            "vm_pu":   r["vm_pu"],
-            "va_degree": r["va_degree"]
-        })
     
     # Build the measurement matrix; shape: [N, 4]
-    attrs = ["p_mw","q_mvar","vm_pu","va_degree"]
-    z = np.vstack([
-        [ G.nodes[n][k] for k in attrs ]
-        for n in nodelist
-    ])
+    attrs = ["p_mw", "q_mvar", "vm_pu", "va_degree"]
+    z = net.res_bus.reindex(nodelist)[attrs].values
 
     # Add 1% relative uniform noise 
-    z = np.random.normal(loc=z, scale=abs(z * sigma_n))
+    noise_floor = np.array([
+        sigma_n,  # p_mw
+        sigma_n,  # q_mvar
+        sigma_n,  # vm_pu
+        sigma_n   # va_degree
+    ])
+    scale = np.maximum(np.abs(z) * sigma_n, noise_floor)
+    z = np.random.normal(loc=z, scale=scale)
+
+    # Clip the voltage within 0.9 and 1.1 to ensure the normal operation boundary
+    z[:, 2] = np.clip(z[:, 2], V_MIN, V_MAX)
     
     # Get estimated state
     x = run_psse(net, z, sigma_n, nodelist)
 
+    if x is None:
+        #print("PSSE error")
+        return None, None
+
     return z, x
 
-
-
-def worker(t, G, nodelist):
+def worker(t, nodelist):
     # each worker builds its own IEEE-x net
     net = None
     if config["num_nodes"] == 14:
@@ -208,6 +255,9 @@ def worker(t, G, nodelist):
     else:
         raise IndexError("Incorrect config['num_nodes'] provided")
     
+    # Change the network voltage limits to the operating bounds
+    apply_voltage_limits(net, V_MIN, V_MAX)
+    
     # Copy generator, active and reactive powers to reuse them later
     originals = {
         "base_load_p": net.load["p_mw"].values.copy(),
@@ -217,77 +267,69 @@ def worker(t, G, nodelist):
         "gen_buses": net.gen ["bus"].values
     }
     
-    # Run the AC powerflow algorithm on the plain net
-    pp.runpp(net)
-    
     # Generate samples
-    z, x = generate(net, S[t], G, nodelist, originals)
+    z, x = generate(net, S[t], nodelist, originals)
     if z is None or x is None:
         return None
     return z, x
 
 
+# # # # # # # # # # # # # # # # # #
+# ---- Initial Configurations --- #
+# # # # # # # # # # # # # # # # # #
+# Max and min voltage magnitudes in p.u.
+V_MIN = 0.9
+V_MAX = 1.1
+
+# Scaling coefficients
+k = 0.1
+sigma_s=0.03
+
+# Noise coefficient
+sigma_n = 0.01
+
+# Generate new S
+if(config["generate_S"]):
+    scalerGenerator()
+    print("New S has been generated")
+
+# Scaling vector
+S = np.load("S.npy")
+
+
+
 # # # # # # # # # # # #
 # ---- Main code ---- #
 # # # # # # # # # # # #
-# -- Select network --
-net = config["net_template"]
 
-# -- Run the AC powerflow algorithm to generate the Y bus --
-pp.runpp(net)
-
-# -- Extract the Ybus graph representation --
-Ybus = net._ppc['internal']['Ybus'].toarray()   # complex-valued
-# Reorder rows/cols to match pandapower’s bus indexing
-pd2ppc = net._pd2ppc_lookups['bus']
-Ybus = Ybus[pd2ppc][:, pd2ppc]
-
-W = np.abs(Ybus) # Get real values
-np.fill_diagonal(W, 0) # Exclude node-wise self-looping
-
-# Extract sparse edges
-rows, cols = np.nonzero(W)
-edge_indices = np.vstack([rows, cols])          # shape [2, E]
-weights = W[rows, cols]                   # shape [E]
-
-# -- Save the net structure as edge indices and correpsonding weights  --
-np.save(f"{config['init_dataset_path']}/edge_indices", edge_indices)
-np.save(f"{config['final_dataset_path']}/edge_indices", edge_indices)
-
-np.save(f"{config['init_dataset_path']}/weights", weights)
-np.save(f"{config['final_dataset_path']}/weights", weights)
-
-# -- Turn the net into a graph --
-G = pptop.create_nxgraph(
-    net,
-    respect_switches=False,
-    include_impedances=True,
-    calc_branch_impedances=True,
-    branch_impedance_unit="ohm"
-)
-
-# -- Sort the nodes to make sure node-order is consistent --
-nodelist = sorted(G.nodes())
-
-# -- Extract the weighted adjacency matrix -- 
-W_mat = nx.to_numpy_array(G, nodelist=nodelist, weight="z_ohm")
-
-# -- Collect direct neighbors of each node for the future use of BFS --
-neighbors = [
-        list(np.nonzero(W_mat[i] != 0)[0])
-        for i in range(W_mat.shape[0])
-    ]
-
-# -- Save direct neighbors of each node --
-# (Saved as an object because of inconsistent neighbors[:, 1].shape)
-np.save(f"{config['init_dataset_path']}/neighbors", np.array(neighbors, dtype=object))
-
-# -- For L timesteps, generate a sample --
 if __name__ == "__main__":
+    nodelist = build_fixed_data()
+
+    # Sequential generation
+    """
+    skipped_counter = 0
+
+    for idx in range(1, len(S)): 
+        result = worker(idx, nodelist)
+        #print(f"Current sample: {idx}")
+        if result is None:
+            #print("Skipped")
+            skipped_counter += 1
+            continue
+        z, x = result
+        
+        # Save the converged sample
+        np.save(f"{config['init_dataset_path']}/Z_{idx}.npy", z)
+        np.save(f"{config['init_dataset_path']}/X_{idx}.npy", x)
+
+    print(f"Done. Generated {len(S)-skipped_counter} samples. Skipped {skipped_counter} samples.")
+    """
+
+    # Parallel generation (faster)
     idx = 1
-    with ProcessPoolExecutor(max_workers=2) as exe:
+    with ProcessPoolExecutor(max_workers=8) as exe:
         # map ensures all samples are processed in parallel
-        for result in exe.map(worker, range(len(S)), itertools.repeat(G), itertools.repeat(nodelist) ):
+        for result in exe.map(worker, range(len(S)), itertools.repeat(nodelist) ):
             if result is None:
                 continue
             z, x = result
@@ -297,6 +339,4 @@ if __name__ == "__main__":
             np.save(f"{config['init_dataset_path']}/X_{idx}.npy", x)
             idx += 1
     
-    print(f"Done. Saved {idx-1} samples.")
-
-    
+    print(f"Done. Generated {idx-1} samples. Skipped {len(S)-(idx-1)} samples.")

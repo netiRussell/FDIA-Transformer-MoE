@@ -38,9 +38,10 @@ class CNN(nn.Module):
         self.classifier = Linear(units, 1)
         
 
-    def forward(self, x, edge_index, weights, batch):
-        # x: [total_nodes, in_channels] -> [B, N, C]
-        x, mask = to_dense_batch(x, batch, max_num_nodes=self.num_nodes)
+    def forward(self, x, **kwargs):
+        # from [total_nodes, u] -> [batch_size, num_nodes, u]
+        B = x.size(0) // self.num_nodes
+        x = x.view(B, self.num_nodes, x.size(-1))
         
         # For Conv1d, go to [B, C, N]
         x = x.permute(0, 2, 1).contiguous()
@@ -57,22 +58,19 @@ class CNN(nn.Module):
             x = F.relu(x)
             x = self.dropouts[idx](x)
             
-            if not torch.isfinite(x).all():
-                raise ValueError(f"Layer#{idx} output NaNs/Infs")
+            #if not torch.isfinite(x).all():
+             #   raise ValueError(f"Layer#{idx} output NaNs/Infs")
         
         # Back to [B, N, C]
         x = x.permute(0, 2, 1).contiguous()
         
         # Classification logits per node (Localizing an attack)
         logits_nodes = self.classifier(x).squeeze(-1)              # [batch_size, num_nodes]
-        if not torch.isfinite(logits_nodes).all():
-            raise ValueError("Classifier output NaNs/Infs")
-        
-        # Zero-out padded nodes to avoid bias leakage from conv/linear
-        x = x.masked_fill(~mask.unsqueeze(-1), 0)
+        #if not torch.isfinite(logits_nodes).all():
+         #   raise ValueError("Classifier output NaNs/Infs")
         
         # Classification logits per graph (Identifying an attack): max over valid nodes only (mask padded nodes)
-        logits_graph = logits_nodes.masked_fill(~mask, float('-inf')).max(dim=1).values
+        logits_graph = logits_nodes.max(dim=1).values
         
         return logits_nodes, logits_graph
     

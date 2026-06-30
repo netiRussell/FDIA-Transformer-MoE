@@ -77,11 +77,51 @@ def compute_rw_diffusion_bias_from_nx(G: nx.Graph, num_nodes: int, steps: int = 
 # # # # # #
 # Classes #
 # # # # # #
+class ProjectionWithLapPETemporal(nn.Module):
+    # [IMPORTANT] - assumed, seq_length == num_nodes
+    # [NOTE] - Embeddings are omitted since for FDIA detection, inputs are typically measurements.
+    #       These are continuous numbers (floats), not discrete IDs.
+    def __init__(self, in_channels, d_model, dropout=0.1, num_nodes=300, G=None, seq_length=1):
+        super().__init__()
+        self.in_channels = in_channels
+        self.d_model = d_model
+        self.seq_length = seq_length
+        self.projection = nn.Linear(self.in_channels, self.d_model)
+        self.scaling = float(math.sqrt(self.d_model))
+
+        self.layernorm = nn.LayerNorm(self.d_model)
+        self.dropout = nn.Dropout(p=dropout)
+        self.lap_pe_scale = nn.Parameter(torch.tensor(0.5))
+        
+        # Ensure graph has been passed to the init method
+        assert G is not None, "Networkx graph G is None in EmbeddingWithProjection's initialization method"
+        
+        # Compute Laplacian positional encoding
+        lap_pe = compute_lap_pe_from_nx(G, num_nodes, d_model) # shape (N, d_model)
+        
+        # Expand LapPE to fit the embeddings
+        # Save LapPE but ensure it is deosn't get updated via backpropagation
+        self.register_buffer("lap_pe", lap_pe)
+    
+    def forward(self, x):
+        B, N, S, F = x.shape
+
+        # Project the input to the d_model space
+        x = self.projection(x) * self.scaling # (B, N, S, d_model)
+        lap_pe = self.lap_pe[:N].to(device=x.device, dtype=x.dtype) # (N, d_model)
+        lap_pe = lap_pe.unsqueeze(0).unsqueeze(2) # lap_pe: (1, N, 1, d_model)
+        
+        # In addition, we apply dropout to the sums of the embeddings 
+        # in both the encoder and decoder stacks. For the base model, we use a rate of Pdrop = 0.1.
+        normalized_sum = self.layernorm(x + self.lap_pe_scale * lap_pe)
+        final_output = self.dropout(normalized_sum)
+        return final_output
+
 class ProjectionWithLapPE(nn.Module):
     # [IMPORTANT] - assumed, seq_length == num_nodes
     # [NOTE] - Embeddings are omitted since for FDIA detection, inputs are typically measurements.
     #       These are continuous numbers (floats), not discrete IDs.
-    def __init__(self, in_channels, d_model, dropout=0.1, num_nodes=300, G=None, batch_size=1):
+    def __init__(self, in_channels, d_model, dropout=0.1, num_nodes=300, G=None):
         super().__init__()
         self.in_channels = in_channels
         self.d_model = d_model
@@ -170,10 +210,10 @@ class TransformerAttention(nn.Module):
         batch_size, seq_len, model_dim = sequence.size()
 
         # Check only critical input dimensions
-        assert model_dim == self.d_model, f"Input dimension {model_dim} doesn't match model dimension {self.d_model}"
-        if key_value_states is not None:
-            assert key_value_states.size(-1) == self.d_model, \
-            f"Cross attention key/value dimension {key_value_states.size(-1)} doesn't match model dimension {self.d_model}"
+        #assert model_dim == self.d_model, f"Input dimension {model_dim} doesn't match model dimension {self.d_model}"
+        #if key_value_states is not None:
+            #assert key_value_states.size(-1) == self.d_model, \
+            #f"Cross attention key/value dimension {key_value_states.size(-1)} doesn't match model dimension {self.d_model}"
         
         # Linear projections and reshape for multi-head
         Q_state = self.q_proj(sequence)
@@ -225,8 +265,8 @@ class TransformerAttention(nn.Module):
         # final linear transformation to the concatenated output
         att_output = self.output_proj(att_output)
 
-        assert att_output.size() == (batch_size, seq_len, self.d_model), \
-        f"Final output shape {att_output.size()} incorrect"
+        #assert att_output.size() == (batch_size, seq_len, self.d_model), \
+        #f"Final output shape {att_output.size()} incorrect"
 
         return att_output
 
@@ -260,7 +300,7 @@ class FFN(nn.Module):
     def forward(self, input):
         # check input and first FF layer dimension matching
         batch_size, seq_length, d_input = input.size()
-        assert self.d_model == d_input, "d_model must be the same dimension as the input"
+        #assert self.d_model == d_input, "d_model must be the same dimension as the input"
 
         # First linear transformation followed by LeakyReLU
         f1 = F.leaky_relu(self.fc1(input))
@@ -331,7 +371,7 @@ class TransformerEncoderGMoE(nn.Module):
         self.moe_res_scale = nn.Parameter(torch.tensor(1.0))  # keeps experts strong
 
         
-    def forward(self, embed_input, edge_index, weights, padding_mask=None, return_moe_aux=False):       
+    def forward(self, embed_input, edge_index, weights, padding_mask=None, return_moe_aux=False, **kwargs):       
         eps = 1e-9
         batch_size, seq_len, _ = embed_input.size()
         
@@ -413,13 +453,13 @@ class TransformerEncoderGMoE(nn.Module):
         E = router_probs.size(-1)
 
         # fraction of graphs routed to each expert (from hard assignments)
-        f = F.one_hot(expert_id, num_classes=E).float().mean(dim=0)     # ✅ (E,)
+        f = F.one_hot(expert_id, num_classes=E).float().mean(dim=0)
         
         # mean probability mass per expert
-        p = router_probs.mean(dim=0)                                   # ✅ (E,)
+        p = router_probs.mean(dim=0)
         
         # Switch load balancing loss
-        lb_loss = (E * (p * f).sum())                                  # ✅ NEW (scalar)
+        lb_loss = (E * (p * f).sum())
         
         # Final loss computation
         z_loss = torch.logsumexp(router_logits, dim=-1).pow(2).mean()

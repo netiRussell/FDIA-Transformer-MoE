@@ -29,7 +29,7 @@ class PositionalEncoder(nn.Module):
     # Cache the positional encodings, so that it is retrievable via model.state_dict()
     self.register_buffer('pos_enc', pos_enc)
   
-  def forward( self, x, node_ids ):
+  def forward( self, x, node_ids, **kwargs ):
     # Safely wrap positions if node_ids >= max_path_len
     idx = node_ids % self.max_path_len
     pe = self.pos_enc.index_select(0, idx)   # (B*N, d_model)
@@ -66,7 +66,7 @@ class GNNArma(nn.Module):
         # Activation functions
         self.leakyRelu = nn.LeakyReLU(leakyRelu_rate)
 
-    def forward(self, x, edge_index, weights):
+    def forward(self, x, edge_index, weights, **kwargs):
         # Dynamically go over each ArmaConv with layerNorm added after every 2nd ArmaConv
         for idx, ARMALayer in enumerate(self.ARMAconvs):
             x = ARMALayer(x, edge_index, weights)
@@ -76,8 +76,8 @@ class GNNArma(nn.Module):
             x = self.leakyRelu(x)
             x = self.dropouts[idx](x)
             
-            if not torch.isfinite(x).all():
-                raise ValueError(f"Layer#{idx} output NaNs/Infs")
+           # if not torch.isfinite(x).all():
+            #    raise ValueError(f"Layer#{idx} output NaNs/Infs")
             
         return x
 
@@ -133,13 +133,13 @@ class GNNArmaTransformer(nn.Module):
         self.leakyRelu = nn.LeakyReLU(leakyRelu_rate)
         
 
-    def forward(self, x, edge_index, weights, batch):  
+    def forward(self, x, edge_index, weights, **kwargs):  
         # TODO: to be deleted
-        if torch.isnan(x).any() or torch.isnan(weights).any():
-            raise RuntimeError("Found NaN in inputs")
+        #if torch.isnan(x).any() or torch.isnan(weights).any():
+         #   raise RuntimeError("Found NaN in inputs")
         
         # Get the batch size
-        current_batchSize = int(batch.max().item()) + 1
+        current_batchSize = x.shape[0] // self.num_nodes
         
         # Create a sequence for the Positional Encoder
         node_ids = torch.arange(self.num_nodes, device=x.device).repeat(current_batchSize)
@@ -162,8 +162,8 @@ class GNNArmaTransformer(nn.Module):
         h = self.posenc(h, node_ids)
         """
         
-        if not torch.isfinite(h).all():
-            raise RuntimeError("NaN or inf in ARMA output => add a small GraphNorm/BatchNorm after each ARMAConv")
+        #if not torch.isfinite(h).all():
+         #   raise RuntimeError("NaN or inf in ARMA output => add a small GraphNorm/BatchNorm after each ARMAConv")
 
         # Reshape so that transformer works per-graph → [B, N, F]
         h = h.view(current_batchSize, self.num_nodes, -1)
